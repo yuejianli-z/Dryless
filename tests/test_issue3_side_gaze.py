@@ -88,6 +88,7 @@ class SideGazeTests(unittest.TestCase):
                 detector = bd.BlinkDetector()
                 self.addCleanup(detector.release)
                 frame = bd.np.zeros((80, 120, 3), dtype='uint8')
+                frame[::2] = 40
                 closed = (.09, .144)
                 samples = [CENTER] * 12 + [closed, CENTER, closed, closed, CENTER, CENTER]
                 events = []

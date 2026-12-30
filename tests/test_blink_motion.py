@@ -137,6 +137,7 @@ class VideoAdapterTests(unittest.TestCase):
         self.addCleanup(self.detector.release)
         self.model = self.detector.landmarker.detect_for_video
         self.frame = self.bd.np.zeros((80, 120, 3), dtype='uint8')
+        self.frame[::2] = 40
 
     def marks(self, eyes, angle=0):
         points = [None] * 478
@@ -165,6 +166,7 @@ class VideoAdapterTests(unittest.TestCase):
         self.assertTrue(self.detector.reminder_valid)
 
     def test_pose_compensation_monotonic_time_and_fast_path(self):
+        original = self.frame.copy()
         for n in range(9):
             self.detect(n/15, self.marks(OPEN, .42))
         self.assertTrue(self.detector.measurement_valid)
@@ -181,7 +183,7 @@ class VideoAdapterTests(unittest.TestCase):
         self.detect(.8, self.marks(OPEN))
         times = [call.args[1] for call in self.model.call_args_list]
         self.assertEqual(times, sorted(set(times)))
-        self.assertFalse(self.frame.any())
+        self.bd.np.testing.assert_array_equal(self.frame, original)
 
     def test_failed_read_drops_pending_closure_and_prioritizes_next_frame(self):
         for i in range(10):

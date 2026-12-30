@@ -125,11 +125,41 @@ class VideoGazeTests(unittest.TestCase):
             expected = set(self.bd._EYES) | {i for i in GAZE_INDICES if i < n}
             self.assertEqual({p for p in points if p is not None}, expected)
 
+    def test_featureless_eye_has_no_authority_even_when_mesh_infers_a_lid(self):
+        with patch.object(self.bd.mp_vision.FaceLandmarker, 'create_from_options'):
+            detector = self.bd.BlinkDetector()
+        self.addCleanup(detector.release)
+        frame = self.bd.np.full((H, W, 3), 100, dtype='uint8')
+        frame[::2] += 60
+        now = 0.
+        for opening, cover, count in ((.3, None, 16), (.3, 'left', 42), (.3, None, 16),
+                                       (.05, 'right', 54), (.3, None, 16), (.05, 'both', 54),
+                                       (.3, None, 16), (.05, None, 54)):
+            detector.landmarker.detect_for_video.return_value = SimpleNamespace(
+                face_landmarks=[mesh(opening=opening)[0]])
+            sample = frame.copy()
+            if cover in ('left', 'both'):
+                sample[:, :W//2] = 100
+            if cover in ('right', 'both'):
+                sample[:, W//2:] = 100
+                sample[::2, W//2:] = 107
+            for _ in range(count):
+                now += .05
+                detector.process_frame(sample, now=now, draw=False)
+                if cover:
+                    self.assertEqual(detector.eye_state, EyeState.UNKNOWN)
+                    self.assertTrue(detector.face_detected)
+                    self.assertFalse(detector.reminder_valid)
+            if not cover:
+                self.assertEqual(detector.eye_state, EyeState.OPEN if opening > .2 else EyeState.RESTING)
+            self.assertEqual(detector.blink_count, 0)
+
     def test_indicator_resets_on_closure_or_loss_without_changing_blink_count(self):
         with patch.object(self.bd.mp_vision.FaceLandmarker, 'create_from_options'):
             detector = self.bd.BlinkDetector()
         self.addCleanup(detector.release)
         frame = self.bd.np.zeros((H, W, 3), dtype='uint8')
+        frame[::2] = 40
         now = 0.
 
         def feed(marks, count=1):

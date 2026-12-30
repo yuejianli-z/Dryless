@@ -75,6 +75,23 @@ def _measure_eye(landmarks, indices, width, height):
     return max(0., (first + second) / 2), span, points
 
 
+def _eye_contrast(frame, eye):
+    """Verify image detail independently of the fitted face mesh.
+
+    The mesh can infer an eye behind an opaque object. Sample a small patch
+    centered on its corners even when the lid gap goes to zero. A visible
+    closed lid still has a lash line. No extra inference or retained image.
+    """
+    _, span, points = eye
+    cx = round((points[0][0] + points[3][0]) * .5)
+    cy = round((points[0][1] + points[3][1]) * .5)
+    rx, ry = max(2, round(span * .25)), max(2, round(span * .16))
+    patch = frame[max(0, cy-ry):cy+ry, max(0, cx-rx):cx+rx]
+    if not patch.size:
+        return 0.
+    return cv2.meanStdDev(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY))[1][0, 0]
+
+
 def _roi(frame, rect):
     x, y, w, h = rect
     patch = cv2.resize(frame[y:y+h, x:x+w], (16, 8), interpolation=cv2.INTER_AREA)
@@ -188,6 +205,12 @@ class BlinkDetector:
                 eyes = left[0], right[0]
                 self.current_openness = sum(eyes) / 2
                 yaw = head_offset(marks, left, right, width, height)
+                if yaw is not None:
+                    weaker, stronger = sorted((_eye_contrast(frame, left), _eye_contrast(frame, right)))
+                    # Reject featureless or extremely one-sided evidence.
+                    # Low contrast never constitutes proof of closed eyes.
+                    if weaker < max(3., stronger * .12):
+                        yaw = None
 
         blinked = self._motion.sample(now, eyes, config.BLINK_RATIO_THRESHOLD,
                                       config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES,
