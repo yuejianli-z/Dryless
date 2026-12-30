@@ -131,7 +131,7 @@ class TrendChart(QWidget):
         offset = window-len(data)
         step = plot.width()/window
         gap = 7 if window == 15 else 4 if window == 30 else 3
-        p.setFont(T.ui_font((14 if T.DARK else 13) if window == 15 else 11, 500))
+        p.setFont(T.tabular_font((14 if T.DARK else 13) if window == 15 else 11, 500))
         card = QColor(T.C_CARD)
         labels = [f'{v:.1f}'.rstrip('0').rstrip('.') if v is not None else '' for v in data]
         # Use one rule for the whole row. A fractional rate must never look
@@ -168,7 +168,7 @@ class TrendChart(QWidget):
                 tint = .42 if T.DARK else .12 if window == 15 else 0.
                 p.setPen(_blend(T.C_TEXT, ink, tint))
                 p.drawText(rect, Qt.AlignmentFlag.AlignCenter, labels[index])
-        p.setFont(T.ui_font(12))
+        p.setFont(T.tabular_font(12))
         p.setPen(QColor(T.C_TEXT2))
         footer_y=plot.bottom()+8
         available=any(value is not None for value in data)

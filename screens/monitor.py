@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from PyQt6.QtCore import Qt, QPointF, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QFont, QPainter, QColor, QPen, QKeySequence, QShortcut
+from PyQt6.QtGui import QPainter, QColor, QPen, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton,
     QStackedWidget, QSizePolicy, QStylePainter, QStyleOptionComboBox, QStyle,
@@ -40,11 +40,7 @@ def _eye_state(state):
 
 
 def _font(size=13, bold=False, weight=None):
-    font = T.ui_font()
-    font.setFamilies([T.FONT_UI] + T.FONT_FB)
-    font.setPixelSize(size)
-    font.setWeight(QFont.Weight(weight if weight is not None else (600 if bold else 400)))
-    return font
+    return T.tabular_font(size, weight if weight is not None else (600 if bold else 400))
 
 
 def _label(size=13, color=None, bold=False, wrap=False, weight=None):
@@ -260,7 +256,7 @@ class MonitorScreen(QWidget):
         state_layout.addWidget(status_header)
         self._message_body = _label(T.TYPE_CAPTION, T.C_TEXT2, wrap=True)
         state_layout.addWidget(self._message_body)
-        self.metrics = MonitorMetrics(clock=self._status_dot._timer)
+        self.metrics = MonitorMetrics()
         state_layout.addWidget(self.metrics, 1)
         # The sound control is reparented into the shared title bar by DrylessApp.
         self._sound_button = _button()
@@ -647,7 +643,8 @@ class MonitorScreen(QWidget):
         elif level >= 0:
             status_key, status = f"alert_{level}", _tr("记得眨一下眼", "Time for a blink")
             seconds = max(0., float(state.get("no_blink", 0)))
-            body = _tr(f"已睁眼 {seconds:.1f} 秒，轻轻眨一下吧。", f"Eyes open for {seconds:.1f} seconds. Try a gentle blink.")
+            elapsed = f"{seconds:.1f}".rjust(4, "\u2007")
+            body = _tr(f"已睁眼 {elapsed} 秒，轻轻眨一下吧。", f"Eyes open for {elapsed} seconds. Try a gentle blink.")
         else:
             status_key = "detected"
             status = _tr("侧视监测中", "Side-view monitoring") if self._side_view else _tr("监测中", "Monitoring")

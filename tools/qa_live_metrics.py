@@ -1,5 +1,5 @@
 """Desktop rendering/interaction checks with synthetic data, never live camera data."""
-import os, sys, json, tempfile
+import math, os, sys, json, tempfile
 from pathlib import Path
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,7 +10,7 @@ import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PyQt6.QtGui import QHelpEvent, QImage
+from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
 from widgets.time_bubble_chart import TimeBubbleChart, _color, COLOR_HIGH
@@ -19,6 +19,36 @@ app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyle
 checks=[]
 def check(name, value):
     checks.append({'name':name, 'pass':bool(value)})
+
+def check_digit_positions(lang):
+    # Compare painted punctuation, not just the rectangles of the controls.
+    for label in (screen._frequency_value, screen._message_body, w.alert_strip._secs_lbl):
+        font = QFontMetricsF(label.font(), label)
+        check(f'{lang} tabular digits at {label.font().pixelSize()} px',
+              len({font.horizontalAdvance(c) for c in '0123456789'}) == 1)
+    samples = []
+    for value, remaining in ((0., 0), (1.11, 671), (4.44, 884), (9.90, 599), (9.99, 599),
+                             (10., 600), (99.99, 1199), (100., 1200)):
+        metrics.setState(dict(base, no_blink=value, rolling_rate=round(value, 1),
+                              microbreak_presence=PRESENCE_SECONDS-remaining), True, True, False)
+        image = metrics.grab().toImage()
+        ratio = image.devicePixelRatio()
+        ring = metrics._ring_rect
+        size = max(size for size, weight in metrics._fonts if weight == 500)
+        font = QFontMetricsF(metrics._fonts[size, 500], metrics)
+        suffix = '00 后提醒' if lang == 'zh' else '00'
+        small = QFontMetricsF(metrics._fonts[13, 400], metrics)
+        colon = metrics.width() - small.horizontalAdvance(suffix) - small.horizontalAdvance(':')/2
+        def strip(x, y, width, height):
+            return image.copy(round((x-width/2)*ratio), round(y*ratio),
+                              round(width*ratio), round(height*ratio))
+        samples.append((strip((metrics.width()-24)/4, ring.center().y()-25, 5, 31),
+                        strip(ring.center().x()+font.horizontalAdvance('0')/2, ring.center().y()-25, 5, 31),
+                        strip(colon, metrics.height()-46, 3, 17)))
+    for name, frames in zip(('elapsed point', 'rate point', 'break colon'), zip(*samples)):
+        ref = frames[0]
+        colors = {ref.pixel(x, y) for x in range(ref.width()) for y in range(ref.height())}
+        check(f'{lang} stable visible {name}', len(colors) > 1 and all(f == ref for f in frames))
 
 def check_status_layout(name, expected, geometry):
     body=screen._message_body
@@ -86,50 +116,81 @@ try:
         receivers=clock.receivers(clock.timeout)
         now.return_value=1.
         reading(1.,1.)
+        check('foreground timer moves on the first sample without changing the lights',
+              metrics._clock.isActive() and metrics._clock.interval()==16
+              and clock.receivers(clock.timeout)==receivers
+              and abs(metrics._shown_seconds(1.016)-1.016)<1e-6)
         now.return_value=1.13
         reading(1.13,1.13)
-        check('interpolates between two confirmed samples on shared clock',
-              metrics._clock is clock and clock.receivers(clock.timeout)==receivers+1
-              and 1.<metrics._shown_seconds(1.18)<1.13 and metrics._shown_seconds(2.)==1.13)
         now.return_value=1.18
-        check('ring and true reminder clock unchanged by interpolation',
+        check('elapsed rendering does not change rate or reminder clock',
               metrics.rate==45 and metrics.state['reminder_elapsed']==1.13
-              and abs(metrics.blink_progress*18-1.065)<1e-6)
+              and abs(metrics.blink_progress*18-1.18)<1e-6)
         with patch.object(metrics,'update',wraps=metrics.update) as redraw:
             reading(1.18,1.18)
-            check('new samples reuse one active pulse with no duplicate paints',
-                  not redraw.called and clock.receivers(clock.timeout)==receivers+1)
+            check('normal samples do not force duplicate paints',not redraw.called)
+            now.return_value=1.19
             reading(1.19,0.,total=901)
             check('reset immediately dirties elapsed column',redraw.call_count==1
                   and redraw.call_args.args==(0,0,metrics.width()//2,metrics.height()-54))
         check('blink snaps both text and rail to zero immediately',
-              metrics._shown_seconds(1.18)==metrics.blink_progress==0
-              and clock.receivers(clock.timeout)==receivers)
+              metrics._shown_seconds(1.19)==metrics.blink_progress==0)
+        check('reset moves again before another camera update',
+              [f'{metrics._shown_seconds(1.19+i*.016):05.2f}' for i in range(5)]
+              == ['00.00','00.02','00.03','00.05','00.06'])
+        for fps in (15,24,30,60):
+            start=2.
+            now.return_value=start
+            reading(start,0.,total=900+fps)
+            last_sample=0.
+            samples=[]
+            for i in range(1,61):
+                dt=i/60
+                now.return_value=start+dt
+                sample=math.floor(dt*fps)/fps
+                if sample-last_sample>=.05:
+                    reading(start+sample,sample,total=900+fps)
+                    last_sample=sample
+                samples.append(metrics._shown_seconds(now()))
+            check(f'{fps} Hz samples do not stall centiseconds or jump backwards',
+                  all(.009 < b-a < .025 for a,b in zip(samples,samples[1:])))
+        now.return_value=2.8
+        reading(2.8,1.)
+        now.return_value=2.85
+        metrics.grab()
+        reading(2.85,1.,eye_state='closed',clock_running=False)
+        check('held bar and digits stay on the same frame',
+              abs(metrics.blink_progress*18-1.05)<1e-6 and metrics.state['reminder_elapsed']==1.)
         for i,blocked in enumerate((dict(eye_state='unknown'),dict(clock_running=False),
-                                    dict(measurement_valid=False),dict(microbreak_active=True))):
+                                    dict(measurement_valid=False),dict(microbreak_active=True),
+                                    dict(eye_state='closed'),dict(face=False))):
             start=3.+i
             now.return_value=start
             reading(start,1.)
-            now.return_value=start+.12
-            reading(start+.12,1.12)
-            reading(start+.13,1.12,**blocked)
+            now.return_value=start+.07
+            reading(start+.07,1.07)
+            now.return_value=start+.08
+            reading(start+.08,1.07,**blocked)
             check(f'no motion across interruption {i}',
-                  metrics._segment is None and metrics._sample is None and clock.receivers(clock.timeout)==receivers)
+                  metrics._anchor is None and not metrics._clock.isActive()
+                  and clock.receivers(clock.timeout)==receivers)
         now.return_value=10.
         reading(10.,1.)
         now.return_value=10.5
-        reading(10.5,1.5)
-        check('stale interval cannot slide',metrics._segment is None)
+        reading(10.2,1.2)
+        check('queued stale data does not run',metrics._anchor is None and not metrics._clock.isActive())
         now.return_value=10.62
         reading(10.62,1.62)
         now.return_value=10.73
-        metrics._slide_frame()
-        check('caps duration and unsubscribes with no incoming frames',
-              metrics._segment is None and clock.receivers(clock.timeout)==receivers)
+        metrics._tick_elapsed()
+        check('timer freezes after 100 ms without incoming frames',
+              not metrics._clock.isActive() and abs(metrics._shown_seconds(50)-1.72)<1e-6
+              and clock.receivers(clock.timeout)==receivers)
         now.return_value=10.74
         reading(10.74,1.74)
     w._on_nav('settings');app.processEvents()
-    check('hidden monitor has no elapsed animation',metrics._sample is None and clock.receivers(clock.timeout)==receivers)
+    check('hidden monitor has no elapsed animation',metrics._anchor is None and not metrics._clock.isActive()
+          and clock.receivers(clock.timeout)==receivers)
     check('hidden monitor leaves sidebar running alone',clock.receivers(clock.frame)==1 and lights[1]._animating)
     w._on_nav('monitor');w.showMinimized();app.processEvents()
     check('minimizing suspends clock',not clock.isActive())
@@ -164,6 +225,7 @@ try:
         geometries.append((metrics.geometry().getRect(),screen._state_section.geometry().getRect()))
         check(lang+' ring fits',metrics.rect().contains(metrics._ring_rect.toAlignedRect()))
         check(lang+' ring clears break',metrics._ring_rect.bottom()<metrics._break_rect.top())
+        check_digit_positions(lang)
         opened=dict(base,eye_state='open',measurement_valid=True,alert_level=-1)
         w._on_stats(opened)
         changes=QSignalSpy(screen.statusChanged)

@@ -45,7 +45,7 @@ def readings(state):
     rate = f"{hz:.0f} Hz" if hz and math.isfinite(hz) and hz > 0 else "—"
     scores = state.get("eye_scores") if face and quality == "ok" else None
     if scores is not None and len(scores) == 2 and all(0 <= v <= 1 for v in scores):
-        left, right = (f"{v:.0%}" for v in scores)
+        left, right = (f"{v:.0%}".rjust(4, "\u2007") for v in scores)
     else:
         left = right = "—"
     pair = (f"左 {left}    右 {right}", f"L {left}    R {right}")[lang]
@@ -82,7 +82,7 @@ class EyeDiagnostics(QFrame):
             for j, value in enumerate((source, "", "")):
                 label = QLabel(value)
                 label.setTextFormat(Qt.TextFormat.PlainText)
-                label.setFont(T.ui_font(13, 600 if j == 0 else 500))
+                label.setFont(T.tabular_font(13, 600 if j == 0 else 500))
                 color = (T.BRAND, T.C_TEXT, T.C_TEXT2)[j]
                 label.setStyleSheet(f"color:{color};background:transparent;border:none;")
                 if j == 0:

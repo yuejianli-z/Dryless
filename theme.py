@@ -102,6 +102,16 @@ def ui_font(size=13, weight=400):
     return font
 
 
+def tabular_font(size=13, weight=400):
+    """Keep the UI typeface and give every digit the same advance."""
+    font = ui_font(size, weight)
+    if hasattr(font, "setFeature"):
+        font.setFeature(QFont.Tag.fromString("tnum"), 1)
+    else:  # Qt 6.5/6.6 cannot request OpenType features.
+        font.setFamilies(["Segoe UI", "DejaVu Sans", "Arial"] + FONT_FB)
+    return font
+
+
 
 # Keep token aliases paired across appearances, including widget-level QSS.
 DARK = False
