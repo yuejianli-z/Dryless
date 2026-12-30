@@ -47,6 +47,9 @@ class Detector:
   self.released=False;self.blink_count=0;self.face_detected=True;self._ratio=.8;self._is_open=True
   self.instances.append(self)
  measurement_valid=True
+ @property
+ def reminder_valid(self):
+  return self.measurement_valid
  needs_fast_sample=False
  calibrating=False
  def should_sample(self,frame):return False

@@ -155,6 +155,26 @@ class WorkerTest(unittest.TestCase):
                         worker._update_reminders(True, blink, now, motion.valid, motion.open)
                     self.assertEqual((count, alerts), (8, []))
 
+    def test_reacquiring_closed_eyes_or_uncertain_dips_cannot_trigger_alerts(self):
+        from blink_motion import BlinkMotion
+        for sequence in ([None] * 20 + [(.08, .08)] * 180,
+                         ([(.08, .08)] * 5 + [None]) * 25,
+                         [(.11, .165)] * 180):
+            motion = BlinkMotion()
+            worker = self.ui.DetectorWorker()
+            worker.alertTriggered.connect(self.events.append)
+            samples = [(.30, .30)] * 125 + sequence + [(.30, .30)] * 20
+            for i, eyes in enumerate(samples):
+                now = i / 15
+                blink = motion.sample(now, eyes, .40, 0)
+                self.assertFalse(blink)
+                worker._update_reminders(eyes is not None, blink, now,
+                                         motion.valid and not motion.uncertain, motion.open)
+            self.assertFalse(self.events)
+            self.assertTrue(motion.valid and motion.open)
+            self.assertGreater(worker._reminder_elapsed, .5)
+            self.assertLess(worker._reminder_elapsed, 1.4)
+
     def test_preview_queue_and_privacy(self):
         from types import SimpleNamespace
         w = self.worker

@@ -34,6 +34,49 @@ def trace(hz, dip, *, reverse=False, duration=0, swap=False, frames=0):
 
 
 class SideGazeTests(unittest.TestCase):
+    def test_auto_blink_during_gaze_transition(self):
+        # Change gaze over 65 ms. Blink at 120 ms, before calibration settles.
+        # Sweep the same 85 ms dip across 20 phases of each sample cadence.
+        for dip, expected in (((.30, .48), 1), ((.32, .32), 1), ((.48, .50), 0),
+                              ((.18, 1.), 0), ((1., 1.), 0)):
+            for side in (SIDE, (.198, .357), (.233, .388)):
+                for hz in (15, 24, 30, 60):
+                    for phase in range(20):
+                        motion = BlinkMotion()
+                        count = 0
+                        for i in range(-12, hz):
+                            t = (i + phase / 20) / hz
+                            turn = max(0., min(1., t / .065))
+                            closure = max(0., min(1., (t - .087) / .033, (.238 - t) / .033))
+                            eyes = tuple((.30 + (v - .30) * turn) * (1 - (1 - d) * closure)
+                                         for v, d in zip(side, dip))
+                            if phase % 2:
+                                eyes = eyes[::-1]
+                            count += motion.sample(2 + t, eyes, .40, 0)
+                        self.assertEqual(count, expected, (dip, side, hz, phase))
+                        self.assertTrue(motion.open)
+
+    def test_recheck_cannot_bypass_manual_gates_or_bridge_missing_evidence(self):
+        dip = tuple(v * d for v, d in zip(SIDE, (.30, .48)))
+        for ms, frames, between in ((80, 0, []), (0, 2, []), (0, 0, [None]),
+                                    (0, 0, [SIDE, None]), (0, 0, [CENTER]),
+                                    (0, 0, [(.14, .16)] * 9)):
+            motion = BlinkMotion()
+            data = [CENTER] * 12 + [SIDE] * 2 + [dip] + between + [SIDE] * 15
+            self.assertFalse(any(motion.sample(i / 30, eyes, .40, ms, frames)
+                                 for i, eyes in enumerate(data)))
+
+    def test_outlier_cannot_latch_closed_or_make_a_wink_count(self):
+        for threshold, pose, dip, expected in (
+                (.80, (.21, .40), (.03, .03), 1), (.60, (.21, .54), (.03, .03), 1),
+                (.40, (.21, .40), (.11, .11), 1), (.60, (.21, .44), (.04, .30), 0)):
+            motion = BlinkMotion()
+            data = [CENTER] * 12 + [pose, dip] + [CENTER] * 90
+            self.assertEqual(sum(motion.sample(i / 30, eyes, threshold, 0)
+                                 for i, eyes in enumerate(data)), expected)
+            self.assertTrue(motion.open)
+            self.assertEqual(motion.baselines, CENTER)
+
     @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('cv2','mediapipe','numpy')),
                          'Vision dependencies are optional for the shared CI job')
     def test_detector_uses_configured_closure_frames_not_sampling_stride(self):

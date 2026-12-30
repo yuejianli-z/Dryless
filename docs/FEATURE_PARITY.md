@@ -35,6 +35,11 @@ between the main window and the system menu.
   detection, a minimum dwell time, and 1–10 consecutive closed samples are
   alternatives. Failed frames interrupt the sample count. Never interpolate
   additional samples or include the reopening sample.
+- Calibrate the two eyes separately. In Auto, a rapid change of gaze can
+  interrupt calibration. Compare a recent bilateral dip to two consistent
+  reopened readings from the new angle within 250 ms. Drop the candidate
+  on tracking loss, a change of settings or expiry. This second check must
+  never override a manual frame or duration requirement.
 - Invalid eye detection and missing-face time do not count as valid observation.
 - The live rate is a rolling 60-second rate:
   `blinks in valid intervals × 60 / valid eye-detection seconds`.
@@ -55,6 +60,12 @@ between the main window and the system menu.
   The first valid open sample starts a fresh interval after a reset.
   Blink counts and the live rate use separate observations. A missing sample
   alone never counts as a blink. The timing limits are application heuristics.
+- When a reading is too ambiguous to establish that the eyes are open,
+  hold the timer even if the blink did not qualify. Alternating closed and
+  missing readings expire old progress after 1.55 seconds without a reliable
+  open sample. After a short tracking loss, use the previous open levels
+  to avoid recalibrating on closed eyes. Forget those levels after a
+  continuous absence of 30 seconds.
 
 - Blink reminders have exactly three stages: first, second, and stronger.
 - Defaults are 8 seconds before stage one and 5 seconds between later stages.
@@ -94,8 +105,10 @@ Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统�
 
 - 隐藏预览、暂停提醒、静音和关闭摄像头是四个独立操作。
 - 双眼闭合达到条件再睁开计一次。支持自动判断、最短时长或连续闭眼 1–10 个有效采样帧。丢帧中断连续闭眼帧数，无效识别时间不进入频率分母。
+- 左右眼分别校准。快速转头时，自动模式会用 250 毫秒内新角度连续两次稳定的睁眼读数复核刚才的双眼收拢动作。丢失追踪、更改设置或超时就放弃复核。手动帧数与时长模式仍须满足用户设定的条件。
 - 提醒只累计相邻两次均有效睁眼且相隔不超过 250 毫秒的时间。闭眼或丢失追踪立即停止眨眼提示，短暂丢帧期间停表，恢复后不补时、不重复播放同一档。
 - 确认眨眼、持续闭眼 800 毫秒、连续 750 毫秒没有有效眼部读数、切换暂停或进入及退出微休息时，重新计时。恢复后从首个有效睁眼样本开始。缺帧不会自动补记眨眼。
+- 无法确认睁眼时暂停计时。闭眼与缺帧交替出现时，连续 1.55 秒没有可信的睁眼信号就清除旧计时。短暂丢失追踪后用上次的睁眼读数防止把闭眼学成睁眼，连续离开 30 秒后清除该参考。
 - 实时频率按最近 60 秒内“有效区间眨眼数 × 60 ÷ 有效眼部识别秒数”计算，
   有效识别不足 30 秒时不显示频率。
 - 固定分钟节律使用相同分母规则；真实零值与缺测严格区分。

@@ -343,7 +343,7 @@ class DetectorWorker(QThread):
                 eye_open = self._detector._is_open
                 live = windows.sample(sample_time, valid, blinked)
                 level, micro = self._update_reminders(
-                    face, blinked, sample_time, valid, eye_open)
+                    face, blinked, sample_time, self._detector.reminder_valid, eye_open)
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)

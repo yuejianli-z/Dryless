@@ -13,24 +13,34 @@ class OpenEyeClock:
     MAX_SPAN = .25
     LOST = .75
     REST = .80
+    # One incomplete period of loss followed by one of closure.
+    MAX_IDLE = LOST + REST
 
     def __init__(self):
         self.elapsed = 0.
         self.running = self.resting = self.restarted = False
         self._last = self._last_valid = self._closed_at = None
+        self._last_open = None
 
     def sample(self, now, valid, eye_open, blinked=False, reset=False):
         previous = self._last
         dt = 0. if previous is None else now - previous
         contiguous = previous is not None and 0 < dt <= self.MAX_SPAN
         lost = self._last_valid is not None and now - self._last_valid >= self.LOST
-        self.restarted = reset or blinked or lost or dt < 0
+        # Alternating closed and missing readings can indefinitely interrupt
+        # both timers. Expire old progress without inferring a blink or rest.
+        stale = (self.elapsed > 0 and self._last_open is not None
+                 and now - self._last_open >= self.MAX_IDLE)
+        self.restarted = reset or blinked or lost or stale or dt < 0
         if self.restarted:
             self.elapsed = 0.
             self._last_valid = self._closed_at = None
+            self._last_open = None
         was_open = self.running
         self._last = now
         self.running = bool(valid and eye_open)
+        if self.running:
+            self._last_open = now
         self.resting = False
         if valid:
             self._last_valid = now
@@ -54,6 +64,9 @@ class BlinkMotion:
         self._history = (deque(maxlen=30), deque(maxlen=30))
         self._pose = []
         self.baselines = None
+        self._prior_open = None
+        self._dip = None
+        self.uncertain = False
         self._last = None
         self._settings = None
         self._fast_since = None
@@ -94,6 +107,21 @@ class BlinkMotion:
             return True
         return False
 
+    def _check_recent_dip(self, now, eyes, low, high, threshold):
+        """Auto only. Check a dip against the opening AFTER a quick turn."""
+        if self._dip and (now - self._dip[0] > .25 or low >= .85):
+            self._dip = None
+        if low < threshold and high < .80:
+            if self._dip is None or self.ratio < self._dip[1]:
+                self._dip = (now, self.ratio, eyes)
+        # Require two matching, reopened samples of the new gaze. A lone
+        # pose outlier must never change the ordinary closure/reopen gates.
+        if self._dip is None or len(self._pose) < 2 or now <= self._dip[0]:
+            return False
+        lo, hi = sorted(v / min(a, b) for v, a, b in
+                        zip(self._dip[2], self._pose[-2], self._pose[-1]))
+        return hi < min(.90, threshold + .12) and (lo + hi) / 2 < threshold
+
     def sample(self, now, eyes, threshold, min_ms, min_frames=0):
         """Confirm on reopening. A positive frame count replaces the time gate."""
         gap = 0 if self._last is None else now - self._last
@@ -103,29 +131,43 @@ class BlinkMotion:
         if gap > .25 or gap < 0 or settings != self._settings:
             self._reset_closure()
             self._pose.clear()
+            self._dip = None
             self._fast_since = None
-        if gap > .75 or gap < 0:
+        if gap == 0:
+            self._dip = None
+        if gap >= OpenEyeClock.LOST or gap < 0:
+            if self.baselines is not None:
+                self._prior_open = self.baselines
+            if gap < 0 or gap >= 30:
+                self._prior_open = None
             for h in self._history:
                 h.clear()
             self.baselines = None
         self._settings = settings
-        self.valid = self.calibrating = self.fast = False
+        self.valid = self.calibrating = self.fast = self.uncertain = False
         self.ratio = None
         if (not math.isfinite(now) or eyes is None or len(eyes) != 2
                 or not all(math.isfinite(v) and 0 <= v <= .80 for v in eyes)):
             self._reset_closure()
             self._pose.clear()
+            self._dip = None
             self._fast_since = None
             return False
 
         self._last = now
         if self.baselines is None:
+            # After a brief tracking loss, do not learn a new open baseline
+            # from a user who has come back with both eyes still closed.
+            if self._prior_open and all(v < .60 * ref for v, ref in zip(eyes, self._prior_open)):
+                self.calibrating = True
+                return False
             # Do not calibrate on closed eyelids or a zero denominator.
             if min(eyes) >= .055:
                 self._learn(eyes)
             if self.baselines is None:
                 self.calibrating = True
                 return False
+            self._prior_open = None
 
         self.valid = True
         low, high = sorted(v / b for v, b in zip(eyes, self.baselines))
@@ -142,6 +184,8 @@ class BlinkMotion:
                 self.ratio = (low + high) / 2
         elif self._pose:
             self._pose.clear()
+        recovered_dip = (gap > 0 and not min_frames and not min_ms and
+                         self._check_recent_dip(now, eyes, low, high, threshold))
         # A foreshortened eye can read slightly higher when looking sideways.
         # Require substantial movement of BOTH eyes. A wink must not qualify.
         margin = max(low - threshold, high - min(.90, threshold + .12))
@@ -198,11 +242,16 @@ class BlinkMotion:
                     self._qualified = elapsed + 1e-9 >= min_ms / 1000
             self._closed_at = None
 
-        if reopened:
-            blink = self._qualified
+        if reopened or recovered_dip:
+            blink = self._qualified or recovered_dip
+            if blink:
+                self._dip = None
             self._reset_closure()
             if low >= .8 and not self._pose:
                 self._learn(eyes)
+        # A strict blink gate can reject a dip without proving eyes are open.
+        # Keep the measured sample for rate statistics, but pause reminders.
+        self.uncertain = self.open and high < .72 and self.ratio < .60
         self._last_margin = margin
 
         # Spend extra detections only around transitions. During a sustained

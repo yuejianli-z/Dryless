@@ -100,6 +100,13 @@ class MotionTests(unittest.TestCase):
         self.assertFalse(self.motion.sample(3.2, OPEN, .6, 0))
         self.assertTrue(self.motion.calibrating)
 
+    def test_long_absence_allows_fresh_calibration_for_smaller_eyes(self):
+        self.warm()
+        for i in range(10):
+            self.assertFalse(self.motion.sample(40 + i / 20, (.08, .075), .4, 0))
+        self.assertTrue(self.motion.valid)
+        self.assertEqual(self.motion.baselines, (.08, .075))
+
 
 @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ('cv2','mediapipe','numpy')),
                      'Camera dependencies are optional on the shared CI job')
@@ -136,11 +143,23 @@ class VideoAdapterTests(unittest.TestCase):
         self.model.return_value = SimpleNamespace(face_landmarks=[] if points is None else [points])
         return self.detector.process_frame(self.frame, now=now, draw=False)
 
+    def test_uncertain_eye_reading_holds_only_the_reminder(self):
+        for n in range(12):
+            self.detect(n/15, self.marks(OPEN))
+        _, blink, _, _ = self.detect(.8, self.marks((.11, .165)))
+        self.assertFalse(blink)
+        self.assertTrue(self.detector.measurement_valid)
+        self.assertFalse(self.detector.reminder_valid)
+        self.assertFalse(self.detector.get_stats(20.)['alerting'])
+        self.assertFalse(self.detect(.9, self.marks(OPEN))[1])
+        self.assertTrue(self.detector.reminder_valid)
+
     def test_pose_compensation_monotonic_time_and_fast_path(self):
         for n in range(9):
             self.detect(n/15, self.marks(OPEN, .42))
         self.assertTrue(self.detector.measurement_valid)
         self.assertFalse(self.detector.should_sample(self.frame))
+        self.assertTrue(self.detector.reminder_valid)
         changed = self.frame.copy()
         changed[29:45,22:42] = 255
         self.assertTrue(self.detector.should_sample(changed))

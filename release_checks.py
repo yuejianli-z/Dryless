@@ -42,7 +42,15 @@ def run(app, output, camera=False):
                 early.append(second)
         check('microbreak-no-early-trigger', not early)
         check('microbreak-at-20-minutes', clock.update(True, 1200)['started'])
-        from blink_motion import OpenEyeClock
+        from blink_motion import BlinkMotion, OpenEyeClock
+        motion = BlinkMotion()
+        side = (.216, .375)
+        turn = [(.30, .30)] * 12 + [side] * 2 + [(.0648, .18)] + [side] * 10
+        check('turn-and-blink-once',
+              sum(motion.sample(i / 15, v, .40, 0) for i, v in enumerate(turn)) == 1)
+        for i in range(45):
+            motion.sample(3 + i / 15, (.08, .08), .40, 0)
+        check('closed-reacquisition-stays-quiet', motion.calibrating and not motion.valid)
         eyes = OpenEyeClock()
         for tick in range(71):
             eyes.sample(tick / 10, True, True)

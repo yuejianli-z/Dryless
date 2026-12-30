@@ -144,6 +144,10 @@ class BlinkDetector:
                 return True
         return False
 
+    @property
+    def reminder_valid(self):
+        return self.measurement_valid and not self._motion.uncertain
+
     def tracking_lost(self, now):
         """A failed read breaks closure evidence, unlike a deliberate stride."""
         self._motion.sample(now, None, config.BLINK_RATIO_THRESHOLD,
@@ -213,7 +217,7 @@ class BlinkDetector:
             "face_detected": self.face_detected,
             "no_blink_sec": round(no_blink_sec, 1),
             "blink_count": self.blink_count,
-            "alerting": (self.measurement_valid and self._is_open
+            "alerting": (self.reminder_valid and self._is_open
                          and no_blink_sec >= config.NO_BLINK_ALERT_SEC),
         }
 
