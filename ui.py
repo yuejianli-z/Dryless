@@ -35,7 +35,7 @@ from PyQt6.QtGui import (
 import config
 from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
-from blink_motion import EyeState, OpenEyeClock
+from blink_motion import EyeState, MonitorStatus, OpenEyeClock
 from live_metrics import ObservedBlinkWindows
 import history_store
 from i18n import t
@@ -296,6 +296,7 @@ class DetectorWorker(QThread):
             self._session_start = time.time()
             started = time.monotonic()
             windows = ObservedBlinkWindows(started)
+            monitor_status = MonitorStatus()
             session_id = uuid4().hex
             policy = CapturePolicy()
             last_ui = last_preview = -math.inf
@@ -344,7 +345,8 @@ class DetectorWorker(QThread):
                 face = state != EyeState.ABSENT
                 if not missing:
                     policy.observed(sample_time, frame, face, visible)
-                valid = state in (EyeState.OPEN, EyeState.CLOSED, EyeState.RESTING)
+                display_state = monitor_status.sample(sample_time, state)
+                valid = state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING)
                 live = windows.sample(sample_time, state, blinked)
                 level, micro = self._update_reminders(state, blinked, sample_time)
                 for minute in live['completed']:
@@ -358,7 +360,7 @@ class DetectorWorker(QThread):
                 if draw:
                     self._publish_frame(frame, generation)
                     last_preview = sample_time
-                event = (state, level, micro["active"], self._paused, self._foreground)
+                event = (state, display_state, level, micro["active"], self._paused, self._foreground)
                 if (event != last_event or live['completed']
                         or sample_time - last_ui >= (0.10 if self._foreground else 1.0)):
                     last_event = event
@@ -371,6 +373,7 @@ class DetectorWorker(QThread):
                         "measurement_valid": valid,
                         "sample_hz": policy.sample_hz,
                         "eye_state": state.value,
+                        "display_eye_state": display_state.value,
                         "calibrating": state == EyeState.CALIBRATING,
                         "eye_open": state == EyeState.OPEN,
                         "eye_ratio": float(self._detector._ratio) if valid else None,

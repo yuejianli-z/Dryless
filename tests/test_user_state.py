@@ -1,7 +1,7 @@
 """One synthetic timeline drives detection, reminder time and recorded minutes."""
 import unittest
 
-from blink_motion import BlinkMotion, EyeState, OpenEyeClock
+from blink_motion import BlinkMotion, EyeState, MonitorStatus, OpenEyeClock
 from live_metrics import ObservedBlinkWindows
 
 
@@ -32,6 +32,48 @@ class Timeline:
 
 
 class UserStateTests(unittest.TestCase):
+    def test_visible_eyelids_reopening_are_not_a_tracking_failure(self):
+        t = Timeline(.75, hz=20)
+        t.feed(OPEN, 40)
+        before = t.live['valid_seconds']
+        self.assertEqual(t.feed(CLOSED, 2), EyeState.CLOSED)
+        self.assertEqual(t.feed((.24, .25), 3), EyeState.OPENING)
+        self.assertFalse(t.clock.running)
+        self.assertEqual(t.feed(OPEN), EyeState.OPEN)
+        self.assertEqual((t.blinks, t.live['blinks'], t.clock.elapsed), (1, 1, 0.))
+        self.assertAlmostEqual(t.live['valid_seconds'], before + .30)
+
+    def test_eyelid_recovery_does_not_bypass_manual_frame_requirement(self):
+        m = BlinkMotion()
+        samples = [OPEN] * 30 + [CLOSED] + [(.24, .25)] * 3 + [OPEN]
+        self.assertFalse(any(m.sample(i / 20, v, .75, 0, 2) for i, v in enumerate(samples)))
+        self.assertEqual(m.state, EyeState.OPEN)
+
+    def test_short_gaps_hold_the_label_only_and_never_arm_a_reminder(self):
+        for previous in (EyeState.OPEN, EyeState.RESTING):
+            for loss in (EyeState.ABSENT, EyeState.UNKNOWN):
+                with self.subTest(previous=previous, loss=loss):
+                    disp, clock = MonitorStatus(), OpenEyeClock()
+                    disp.sample(0, previous)
+                    clock.sample(0, previous)
+                    for ts in (.06, .20, .38, .5, .74):
+                        clock.sample(ts, loss)
+                        self.assertFalse(clock.running)
+                        self.assertEqual(disp.sample(ts, loss), previous)
+                    self.assertEqual(disp.sample(.75, loss), loss)
+                    self.assertEqual(disp.sample(.80, EyeState.OPEN), EyeState.OPEN)
+
+    def test_rapid_loss_and_reacquisition_do_not_flash_calibration(self):
+        disp = MonitorStatus()
+        disp.sample(0, EyeState.OPEN)
+        for i in range(1, 8):
+            gap = EyeState.UNKNOWN if i % 2 else EyeState.ABSENT
+            self.assertEqual(disp.sample(i / 10, gap), EyeState.OPEN)
+        self.assertEqual(disp.sample(.8, EyeState.ABSENT), EyeState.ABSENT)
+        self.assertEqual(disp.sample(.9, EyeState.CALIBRATING), EyeState.ABSENT)
+        self.assertEqual(disp.sample(1., EyeState.ABSENT), EyeState.ABSENT)
+        self.assertEqual(disp.sample(1.1, EyeState.OPEN), EyeState.OPEN)
+
     def test_cold_start_closed_with_noise_never_establishes_an_open_baseline(self):
         t = Timeline()
         for pair in (CLOSED, (.079, .081), (.02, .02), (.08, .25), OPEN):

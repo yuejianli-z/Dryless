@@ -84,6 +84,14 @@ def run(app, output, camera=False):
             if i == 800:
                 check('wake-no-blink', clock.running and clock.elapsed == 0. and hits == 0)
         check('first-real-blink-after-rest', hits == live['blinks'] == 1 and clock.elapsed == 0.)
+        from blink_motion import MonitorStatus
+        status = MonitorStatus()
+        for i, sample in enumerate([(.30, .30)] * 20 + [(.08, .08)] * 2 + [(.24, .25)] * 3):
+            motion.sample(90 + i / 20, sample, .75, 0)
+        check('reopening-is-observed', motion.state == EyeState.OPENING)
+        status.sample(0., EyeState.OPEN)
+        check('short-blink-stable-label', status.sample(.4, EyeState.UNKNOWN) == EyeState.OPEN)
+        check('prolonged-loss-still-visible', status.sample(.8, EyeState.UNKNOWN) == EyeState.UNKNOWN)
         from PyQt6.QtGui import QFontDatabase
         for family in ('Dryless Sans', 'Dryless CJK'):
             check('font:' + family, family in QFontDatabase.families())

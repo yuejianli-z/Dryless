@@ -150,7 +150,7 @@ class BlinkDetector:
 
     @property
     def reminder_valid(self):
-        return self.eye_state in (EyeState.OPEN, EyeState.CLOSED, EyeState.RESTING)
+        return self.eye_state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING)
 
     def tracking_lost(self, now):
         """A failed read breaks closure evidence, unlike a deliberate stride."""

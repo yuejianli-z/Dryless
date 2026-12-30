@@ -132,7 +132,7 @@ class ObservedBlinkWindows(_WindowAccumulator):
         if stalled or rested:
             self._armed = False
             self._last_open = None
-        if state == 'closed' and self._armed:
+        if state in ('closed', 'opening') and self._armed:
             if self._closed_at is None:
                 self._closed_at = now
             if self._last_open is None:

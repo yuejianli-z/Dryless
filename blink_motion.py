@@ -16,7 +16,39 @@ class EyeState(str, Enum):
     UNKNOWN = "unknown"
     OPEN = "open"
     CLOSED = "closed"
+    OPENING = "opening"
     RESTING = "resting"
+
+
+class MonitorStatus:
+    """Filter short tracking interruptions for display only, never for alerts."""
+
+    def __init__(self):
+        self.shown = None
+        self._last_seen = None
+        self._pending = self._since = None
+
+    def sample(self, now, state):
+        if state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING):
+            self._last_seen = now
+            self._pending = None
+            if state == EyeState.OPEN or state == EyeState.RESTING:
+                self.shown = state
+            elif self.shown != EyeState.RESTING:
+                self.shown = EyeState.CLOSED
+        elif self.shown is None:
+            self.shown = state
+        elif self._last_seen is not None:
+            # Short gaps during a blink must not blank the gauges or show an
+            # error. Alternating uncertain states share one timeout.
+            if now - self._last_seen >= OpenEyeClock.LOST:
+                self.shown, self._last_seen = state, None
+                self._pending = None
+        elif self._pending != state:
+            self._pending, self._since = state, now
+        elif now - self._since >= OpenEyeClock.MAX_SPAN:
+            self.shown = state
+        return self.shown
 
 
 class OpenEyeClock:
@@ -36,6 +68,8 @@ class OpenEyeClock:
         self._closed_at = None
 
     def sample(self, now, state, blinked=False, reset=False):
+        if state == EyeState.OPENING:
+            state = EyeState.CLOSED  # timer remains paused until fully open
         dt = 0. if self._last is None else now - self._last
         contiguous = 0 < dt <= self.MAX_SPAN
         lost = self._last_valid is not None and now - self._last_valid >= self.LOST
@@ -336,6 +370,11 @@ class BlinkMotion:
         ambiguous = low < .45 or (low < threshold and self.ratio < .60)
         if closed:
             state = EyeState.CLOSED
+        elif (not self.open and low >= threshold and not ambiguous
+              and self._recovery_since is not None):
+            # Visible lids moving through the reopening band are tracked.
+            # Don't call this missing data or count a blink until confirmed.
+            state = EyeState.OPENING
         elif ambiguous or not self.open:
             state = EyeState.UNKNOWN
         else:
@@ -347,7 +386,7 @@ class BlinkMotion:
                 self._shut_since = now
             elif was_rest:
                 state = EyeState.RESTING
-        else:
+        elif state != EyeState.OPENING:
             self._shut_since = None
         if state != EyeState.UNKNOWN:
             self._uncertain_since = None

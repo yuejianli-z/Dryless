@@ -103,6 +103,22 @@ try:
               metrics.rate==45 and not w.alert_strip.isVisible())
         w._on_stats(opened)
         check(lang+' normal blink does not switch monitor or sidebar status',len(changes)==0)
+        disp=ui.MonitorStatus()
+        for i,raw in enumerate(('open','closed','opening','unknown','absent','unknown','open')):
+            visible=disp.sample(i/10,ui.EyeState(raw)).value
+            w._on_stats(dict(opened,eye_state=raw,display_eye_state=visible,eye_open=raw=='open',
+                             face=raw!='absent',measurement_valid=raw not in ('absent','unknown'),
+                             alert_level=1 if raw!='open' else -1,total=901))
+            check(f'{lang} blink path {i} keeps status and rate steady',
+                  len(changes)==0 and metrics.rate==45 and screen._status_lbl.text()==w.sidebar._face_label.text()
+                  and not w.alert_strip.isVisible() and '901' in metrics.accessibleDescription())
+        for raw in ('unknown','absent'):
+            disp=ui.MonitorStatus()
+            disp.sample(0,ui.EyeState.OPEN)
+            visible=disp.sample(.8,ui.EyeState(raw)).value
+            w._on_stats(dict(opened,eye_state=raw,display_eye_state=visible,eye_open=False))
+            check(f'{lang} persistent {raw} still appears',
+                  screen._status_key==('waiting' if raw=='unknown' else 'no_face') and metrics.rate is None)
         for eyes,zh,en in (
             ('absent','未识别到人脸','No face detected'),
             ('unknown','暂时看不清眼睛','Eyes not in clear view'),

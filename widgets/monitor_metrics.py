@@ -13,6 +13,17 @@ def _tr(zh, en):
     return zh if config.LANGUAGE == 'zh' else en
 
 
+_EYE_LABELS = {
+    'open': ('睁眼', 'Eyes open'),
+    'closed': ('闭眼', 'Eyes closed'),
+    'opening': ('正在睁眼', 'Eyes opening'),
+    'resting': ('闭眼休息中', 'Resting with eyes closed'),
+    'absent': ('未识别到人脸', 'No face detected'),
+    'calibrating': ('正在校准', 'Calibrating'),
+    'unknown': ('暂时看不清眼睛', 'Eyes not in clear view'),
+}
+
+
 class MonitorMetrics(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,6 +40,22 @@ class MonitorMetrics(QWidget):
         self.state = dict(state)
         self.ready, self.running, self.paused = ready, running, paused
         value = self.rate
+        # A blink can change the description without changing any painted value.
+        description = _tr('最近 60 秒 ', 'Last 60 seconds ') + (
+            f'{value:.1f} /min' if value is not None else _tr('暂无数据', 'No data'))
+        if running:
+            total = state.get('total')
+            if total is not None:
+                description += _tr(f'。本次眨眼 {total} 次', f'. Blinks this session {total}')
+            eyes = _EYE_LABELS.get(state.get('display_eye_state', state.get('eye_state')))
+            if eyes:
+                description += _tr('。', '. ') + _tr(*eyes)
+        name = _tr('实时眨眼与微休息', 'Live blinks and microbreak')
+        if self.accessibleName() != name:
+            self.setAccessibleName(name)
+        if self.accessibleDescription() != description:
+            self.setAccessibleDescription(description)
+
         # Detector metadata and minute history can change without changing a pixel.
         key = (
             ready, running, paused, value, state.get('face'), state.get('no_blink'),
@@ -39,11 +66,6 @@ class MonitorMetrics(QWidget):
         if key == self._display_key:
             return
         self._display_key = key
-        description = _tr('最近 60 秒 ', 'Last 60 seconds ') + (
-            f'{value:.1f} /min' if value is not None else _tr('暂无数据', 'No data'))
-        if self.accessibleDescription() != description:
-            self.setAccessibleName(_tr('实时眨眼与微休息', 'Live blinks and microbreak'))
-            self.setAccessibleDescription(description)
         if self.isVisible() and not self.window().isMinimized():
             self.update()
 

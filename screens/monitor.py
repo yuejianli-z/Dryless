@@ -533,11 +533,12 @@ class MonitorScreen(QWidget):
     def _render_state(self):
         state = self._last_state or {}
         running = self._camera_state == "running" and not self._error
-        eyes = _eye_state(state)
+        observed = _eye_state(state)
+        eyes = state.get("display_eye_state", observed)
         # A short closure keeps the normal status and rate visible, without a cue.
-        ready = running and eyes in ("open", "closed", "resting")
+        ready = running and eyes in ("open", "closed", "opening", "resting")
         micro_active = running and bool(state.get("microbreak_active")) and not self._paused
-        can_alert = running and eyes == "open" and not self._paused and not micro_active
+        can_alert = running and observed == "open" and not self._paused and not micro_active
         level = max(-1, min(2, int(state.get("alert_level", -1)))) if can_alert else -1
         if self._camera_state == "stopping":
             status_key, status = "waiting", _tr("正在关闭摄像头", "Stopping camera")
