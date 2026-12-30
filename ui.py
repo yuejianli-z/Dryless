@@ -354,6 +354,7 @@ class DetectorWorker(QThread):
                 display_state = monitor_status.sample(sample_time, state)
                 valid = state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING)
                 live = windows.sample(sample_time, state, blinked)
+                previous_elapsed = self._reminder_elapsed
                 level, micro = self._update_reminders(state, blinked, sample_time, presence=presence)
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
@@ -368,11 +369,14 @@ class DetectorWorker(QThread):
                     last_preview = sample_time
                 event = (state, display_state, presence, side_view, level, micro["active"],
                          self._paused, self._foreground)
-                if (event != last_event or live['completed']
-                        or sample_time - last_ui >= (0.10 if self._foreground else 1.0)):
+                if (event != last_event or live['completed'] or blinked
+                        or (previous_elapsed > 0 and self._reminder_elapsed == 0 and self._foreground)
+                        or sample_time - last_ui >= (0.05 if self._foreground else 1.0)):
                     last_event = event
                     last_ui = sample_time
                     self.stats.emit({
+                        "sample_time": sample_time,
+                        "clock_running": self._open_clock.running,
                         "paused": self._paused,
                         "microbreak_active": micro["active"],
                         "microbreak_remaining": micro["remaining_seconds"],
@@ -381,6 +385,9 @@ class DetectorWorker(QThread):
                         "side_view": side_view,
                         "measurement_valid": valid,
                         "sample_hz": policy.sample_hz,
+                        "mesh_hz": getattr(self._detector, "mesh_hz", None),
+                        "eye_quality": getattr(self._detector, "eye_quality", "unavailable"),
+                        "eye_scores": getattr(self._detector, "eye_scores", None),
                         "eye_state": state.value,
                         "display_eye_state": display_state.value,
                         "calibrating": state == EyeState.CALIBRATING,

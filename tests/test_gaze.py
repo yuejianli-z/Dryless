@@ -52,7 +52,7 @@ class GazeTests(unittest.TestCase):
                     self.assertAlmostEqual(head_offset(marks, left, right, W, H), yaw)
 
     def test_extreme_pose_or_truncated_face_is_not_measurable(self):
-        for case in (dict(yaw=.43), dict(yaw=-.43), dict(pitch=.22), dict(depth=.6),
+        for case in (dict(yaw=.43), dict(yaw=-.43), dict(pitch=.36), dict(depth=1.30),
                      dict(depth=math.nan), dict(scale=.5)):
             self.assertIsNone(head_offset(*mesh(**case), W, H), case)
         marks, left, right = mesh()
@@ -127,7 +127,7 @@ class VideoGazeTests(unittest.TestCase):
 
     def test_featureless_eye_has_no_authority_even_when_mesh_infers_a_lid(self):
         with patch.object(self.bd.mp_vision.FaceLandmarker, 'create_from_options'):
-            detector = self.bd.BlinkDetector()
+            detector = self.bd.BlinkDetector(use_eye_model=False)  # Synthetic stripes have no eyelids.
         self.addCleanup(detector.release)
         frame = self.bd.np.full((H, W, 3), 100, dtype='uint8')
         frame[::2] += 60
@@ -156,7 +156,7 @@ class VideoGazeTests(unittest.TestCase):
 
     def test_indicator_resets_on_closure_or_loss_without_changing_blink_count(self):
         with patch.object(self.bd.mp_vision.FaceLandmarker, 'create_from_options'):
-            detector = self.bd.BlinkDetector()
+            detector = self.bd.BlinkDetector(use_eye_model=False)
         self.addCleanup(detector.release)
         frame = self.bd.np.zeros((H, W, 3), dtype='uint8')
         frame[::2] = 40
@@ -194,6 +194,6 @@ class VideoGazeTests(unittest.TestCase):
             self.assertFalse(detector.side_view)
             self.assertEqual(detector.eye_state, EyeState.ABSENT)
             feed(mesh()[0], 12)
-            feed(mesh(pitch=.23, opening=.02)[0], 45)
+            feed(mesh(pitch=.36, opening=.02)[0], 45)
             self.assertNotEqual(detector.eye_state, EyeState.RESTING)
             self.assertFalse(detector.side_view)

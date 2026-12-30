@@ -10,6 +10,8 @@ on:
       - 'release-assets.json'
       - 'face_landmarker.task'
       - 'selfie_segmenter_landscape.tflite'
+      - 'open-closed-eye.onnx'
+      - 'open-closed-eye-LICENSE.txt'
       - 'icon.ico'
       - 'icon.png'
       - 'assets/**'
@@ -36,6 +38,10 @@ jobs:
         run: python tools/qa_reminders_windows.py
       - name: Bilingual UI regression (synthetic camera)
         run: python tools/qa_ui.py
+      - name: Check elapsed time and optional eye diagnostics without hardware
+        run: |
+          python tools/qa_live_metrics.py
+          python tools/qa_eye_diagnostics.py
       - name: Offline update UI regression
         run: python tools/qa_update_ui.py
       - name: Build standalone executable and portable directory

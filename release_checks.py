@@ -92,6 +92,14 @@ def run(app, output, camera=False):
         status.sample(0., EyeState.OPEN)
         check('short-blink-stable-label', status.sample(.4, EyeState.UNKNOWN) == EyeState.OPEN)
         check('prolonged-loss-still-visible', status.sample(.8, EyeState.UNKNOWN) == EyeState.UNKNOWN)
+        motion = BlinkMotion()
+        opened = ((.088, .043), (.98, .97))
+        closed = ((.01, .01), (.03, .01))
+        trace = [opened] * 12 + [closed] * 2 + [opened] * 5 + [closed] * 65
+        hits = [motion.sample(i / 30, pair, .75, 0, scores=scores)
+                for i, (pair, scores) in enumerate(trace)]
+        check('narrow-eye-blink', sum(hits) == 1 and hits[14])
+        check('sustained-two-eye-closure', motion.state == EyeState.RESTING)
         from PyQt6.QtGui import QFontDatabase
         for family in ('Dryless Sans', 'Dryless CJK'):
             check('font:' + family, family in QFontDatabase.families())
@@ -124,6 +132,15 @@ def run(app, output, camera=False):
             detector.process_frame(blank)
             check("pinned-landmark-converter", detector._adapter is not None)
             check('model-loaded-no-face-on-black', not detector.face_detected)
+            from eye_classifier import EyeClassifier
+            def eye_at(x):
+                return .25, 20., [(x - 10, 80), None, None, (x + 10, 80)]
+            # Numeric fingerprint of the exact ONNX file, input transform
+            # and output order. Flat patches are never valid observations.
+            inputs = blank.copy()
+            inputs[:, 120:] = 127
+            pair = EyeClassifier().predict(inputs, eye_at(80), eye_at(160))
+            check('eye-classifier-batch', pair is not None and pair[0] > .9 and pair[1] < .1)
             from person_presence import PresenceTracker
             presence = PresenceTracker()
             try:

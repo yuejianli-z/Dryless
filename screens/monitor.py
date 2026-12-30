@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 from PyQt6.QtCore import Qt, QPointF, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QFont, QPainter, QColor, QPen
+from PyQt6.QtGui import QFont, QPainter, QColor, QPen, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton,
     QStackedWidget, QSizePolicy, QStylePainter, QStyleOptionComboBox, QStyle,
@@ -19,6 +19,7 @@ from widgets.camera_sim import AspectRatioHost
 from widgets.soft_icon import SoftIcon, icon
 from widgets.care_tips import CareTips
 from widgets.monitor_metrics import MonitorMetrics
+from widgets.eye_diagnostics import EyeDiagnostics
 
 
 def _tr(zh, en):
@@ -142,6 +143,7 @@ class MonitorScreen(QWidget):
         self._camera_state = "off"
         self._last_state = None
         self._side_view = False
+        self._center_since = None
         self._live_samples = []
         self._history_key = None
         self._error = None
@@ -223,6 +225,12 @@ class MonitorScreen(QWidget):
         self.tips = CareTips()
         left_layout.addWidget(camera_panel, 1)
         left_layout.addWidget(self.tips)
+        # Occupy the existing tips slot only by request. The camera stays put.
+        self._diagnostics = None
+        self._diagnostics_enabled = False
+        self._diagnostics_key = QShortcut(QKeySequence("Ctrl+Shift+D"), self)
+        self._diagnostics_key.setAutoRepeat(False)
+        self._diagnostics_key.activated.connect(self._toggle_diagnostics)
         hero_layout.addWidget(camera_column)
         hero.bind(camera_column, camera_header, self.tips, ratio)
 
@@ -252,7 +260,7 @@ class MonitorScreen(QWidget):
         state_layout.addWidget(status_header)
         self._message_body = _label(T.TYPE_CAPTION, T.C_TEXT2, wrap=True)
         state_layout.addWidget(self._message_body)
-        self.metrics = MonitorMetrics()
+        self.metrics = MonitorMetrics(clock=self._status_dot._timer)
         state_layout.addWidget(self.metrics, 1)
         # The sound control is reparented into the shared title bar by DrylessApp.
         self._sound_button = _button()
@@ -354,6 +362,7 @@ class MonitorScreen(QWidget):
     def resetSession(self):
         self._last_state = None
         self._side_view = False
+        self._center_since = None
         self._error = None
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
@@ -364,6 +373,8 @@ class MonitorScreen(QWidget):
 
     def setCameraState(self, state):
         self._camera_state = state
+        if state != "running":
+            self._diagnostics_enabled = False
         if state != "error":
             self._error = None
         # The sidebar can be connected after MonitorScreen's first render.
@@ -372,6 +383,29 @@ class MonitorScreen(QWidget):
             self.camera.setFrame(None)
         self._refresh_controls()
         self._render_state()
+
+    def _toggle_diagnostics(self):
+        if not self.isVisible() or self._camera_state != "running" or not self._preview_visible:
+            return
+        if self._diagnostics is None:
+            self._diagnostics = EyeDiagnostics(self.tips.height())
+            self.tips.parentWidget().layout().addWidget(self._diagnostics)
+        self._diagnostics_enabled = not self._diagnostics_enabled
+        self._sync_diagnostics()
+
+    def _sync_diagnostics(self):
+        if self._diagnostics is None:
+            return
+        show = (self._diagnostics_enabled and self._preview_visible
+                and self._camera_state == "running" and not self._error)
+        self.tips.setVisible(not show)
+        self._diagnostics.setVisible(show)
+        if show:
+            self._diagnostics.set_readings(self._last_state or {})
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_diagnostics()
 
     def _toggle_preview(self):
         if self._camera_state == "error":
@@ -458,6 +492,7 @@ class MonitorScreen(QWidget):
         ))
 
     def _refresh_controls(self):
+        self._sync_diagnostics()
         running = self._camera_state == "running"
         self._pause_button.setEnabled(running)
         failed = self._camera_state == "error"
@@ -540,11 +575,27 @@ class MonitorScreen(QWidget):
         presence = state.get("presence")
         # A short closure keeps the normal status and rate visible, without a cue.
         ready = running and eyes in ("open", "closed", "opening", "resting")
-        # Hold the last reliable angle through a blink or a filtered tracking gap.
-        if not ready or presence is None:
+        # The gaze detector needs fresh iris samples after a blink. A single
+        # unconfirmed frame on reopening should not flash the forward label.
+        # Only consecutive open readings can establish a return to center.
+        if not ready or presence is None or eyes == "resting":
             self._side_view = False
-        elif observed == "open":
-            self._side_view = presence == "face" and bool(state.get("side_view"))
+            self._center_since = None
+        elif observed != "open":
+            self._center_since = None
+        elif presence == "face" and state.get("side_view"):
+            self._side_view = True
+            self._center_since = None
+        elif self._side_view:
+            stamp = state.get("sample_time")
+            if stamp is None or presence != "face":
+                self._side_view = False
+                self._center_since = None
+            elif self._center_since is None or stamp < self._center_since:
+                self._center_since = stamp
+            elif stamp - self._center_since >= .18:
+                self._side_view = False
+                self._center_since = None
         micro_active = running and bool(state.get("microbreak_active")) and not self._paused
         can_alert = running and observed == "open" and not self._paused and not micro_active
         level = max(-1, min(2, int(state.get("alert_level", -1)))) if can_alert else -1
@@ -618,6 +669,8 @@ class MonitorScreen(QWidget):
         if self._message_body.accessibleDescription() != details:
             self._message_body.setAccessibleDescription(details)
         self.metrics.setState(state, ready, running, self._paused, status)
+        if self._diagnostics_enabled and self._diagnostics.isVisible() and not self.window().isMinimized():
+            self._diagnostics.set_readings(state)
         if changed:
             self.statusChanged.emit(status_key, status)
 

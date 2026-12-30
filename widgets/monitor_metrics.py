@@ -1,5 +1,6 @@
 """Compact live instruments; real values, common frequency colours, no hover popups."""
 import math
+from time import monotonic
 from PyQt6.QtCore import Qt, QRectF, QPointF
 from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QWidget, QSizePolicy
@@ -25,7 +26,7 @@ _EYE_LABELS = {
 
 
 class MonitorMetrics(QWidget):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, clock=None):
         super().__init__(parent)
         self.setMinimumHeight(185)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -35,9 +36,78 @@ class MonitorMetrics(QWidget):
         self.paused = False
         self.present = False
         self._display_key = None
+        self._elapsed_key = None
         self._fonts = {}
+        # Borrow the visible status lights' ticks. We never start a timer.
+        self._clock = clock
+        self._sample = self._segment = None
+
+    def _stop_slide(self):
+        if self._segment is not None:
+            self._clock.timeout.disconnect(self._slide_frame)
+            self._segment = None
+
+    def hideEvent(self, event):
+        self._sample = None
+        self._stop_slide()
+        super().hideEvent(event)
+
+    def _slide_frame(self):
+        if self._segment is None:
+            return
+        if not self.isVisible() or self.window().isMinimized():
+            self._sample = None
+            self._stop_slide()
+            return
+        if monotonic() >= self._segment[1]:
+            self._stop_slide()
+        self._update_elapsed()
+
+    def _update_elapsed(self):
+        # Only the left column's elapsed number and progress track move.
+        self.update(0, 0, self.width() // 2, max(0, self.height() - 54))
+
+    def _shown_seconds(self, now):
+        if self._segment is None:
+            return max(0., self.state.get('no_blink', 0.))
+        start, end, a, b = self._segment
+        return a + (b - a) * min(1., max(0., (now - start) / (end - start)))
+
+    def _sync_slide(self, state, ready, running, paused):
+        # Interpolate strictly between confirmed readings. Never extend
+        # the elapsed timer on a stale frame, even if rendering continues.
+        previous = self._sample
+        stamp = state.get('sample_time')
+        value = state.get('no_blink', 0.)
+        if not (self._clock and self._clock.isActive() and self.isVisible()
+                and not self.window().isMinimized() and ready and running and not paused
+                and not state.get('microbreak_active') and state.get('clock_running')
+                and state.get('eye_state') == 'open' and state.get('measurement_valid')
+                and state.get('face') and stamp is not None and math.isfinite(stamp)):
+            self._stop_slide()
+            self._sample = None
+            return
+        current = (stamp, value, state.get('total'))
+        if previous == current:
+            return
+        now = monotonic()
+        shown = self._shown_seconds(now)
+        self._sample = current
+        if previous is not None and previous[2] == current[2]:
+            gap = stamp - previous[0]
+            end = stamp + min(.10, gap)
+            if (0 < gap <= .25 and 0 < value - previous[1] <= gap + 1e-6
+                    and stamp <= now < end):
+                if self._segment is None:
+                    self._clock.timeout.connect(self._slide_frame)
+                self._segment = now, end, shown, value
+                return
+        # Resets and interruptions bypass the remaining animation immediately.
+        self._stop_slide()
 
     def setState(self, state, ready, running, paused, status=None):
+        was_sliding = self._segment is not None
+        self._sync_slide(state, ready, running, paused)
         self.state = dict(state)
         self.ready, self.running, self.paused = ready, running, paused
         presence = state.get('presence')
@@ -66,18 +136,24 @@ class MonitorMetrics(QWidget):
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
 
-        # Detector metadata and minute history can change without changing a pixel.
+        # Changes below the displayed precision do not require repainting the
+        # frequency ring or the 20-minute track. Retain exact values in state.
         key = (
-            ready, running, paused, value, self.present, state.get('no_blink'),
-            state.get('reminder_elapsed'), state.get('alert_level'),
-            state.get('microbreak_active'), state.get('microbreak_presence'),
+            ready, running, paused, round(value, 1) if value is not None else None,
+            self.present, state.get('alert_level'), state.get('microbreak_active'),
+            self.break_remaining, round(self.break_progress * self.width()),
             config.NO_BLINK_ALERT_SEC, config.ALERT_INTERVAL_SEC, config.LANGUAGE, T.APPEARANCE,
         )
-        if key == self._display_key:
+        elapsed = (state.get('no_blink'), state.get('reminder_elapsed'))
+        full = key != self._display_key
+        redraw_time = self._segment is None and (was_sliding or elapsed != self._elapsed_key)
+        self._display_key, self._elapsed_key = key, elapsed
+        if not (full or redraw_time) or not self.isVisible() or self.window().isMinimized():
             return
-        self._display_key = key
-        if self.isVisible() and not self.window().isMinimized():
+        if full:
             self.update()
+        else:
+            self._update_elapsed()
 
     @property
     def rate(self):
@@ -86,10 +162,14 @@ class MonitorMetrics(QWidget):
 
     @property
     def blink_progress(self):
+        return self._progress(self._shown_seconds(monotonic()))
+
+    def _progress(self, seconds):
         if not self.running or not self.ready or self.paused or self.state.get('microbreak_active'):
             return 0.
         threshold = max(1., config.NO_BLINK_ALERT_SEC + 2*config.ALERT_INTERVAL_SEC)
-        return min(1., max(0., self.state.get('reminder_elapsed', self.state.get('no_blink', 0.)))/threshold)
+        elapsed = seconds if self._segment else self.state.get('reminder_elapsed', seconds)
+        return min(1., max(0., elapsed)/threshold)
 
     @property
     def _presence_seconds(self):
@@ -144,7 +224,7 @@ class MonitorMetrics(QWidget):
         center = Qt.AlignmentFlag.AlignHCenter
         text(QRectF(0, heading_y, half, 22), _tr('持续睁眼', 'Eyes open'), 14, weight=500, align=center)
         text(QRectF(half+24, heading_y, half, 22), _tr('最近 60 秒', 'Last 60 seconds'), 14, weight=500, align=center)
-        seconds = max(0., self.state.get('no_blink', 0.))
+        seconds = self._shown_seconds(monotonic())
         level = int(self.state.get('alert_level', -1))
         micro = bool(self.state.get('microbreak_active')) and self.running and not self.paused
         active = self.running and self.ready
@@ -158,7 +238,7 @@ class MonitorMetrics(QWidget):
         text(QRectF(0, value_y, half, 42), number, numeral, T.C_TEXT, 500, center)
         text(QRectF(0, unit_y, half, 18), _tr('秒', 'seconds'), unit_size, align=center)
         bar_y = round(min(body_height-23, center_y + max(32., diameter*.30)))
-        track(QRectF(0, bar_y, half, 5), self.blink_progress, accent)
+        track(QRectF(0, bar_y, half, 5), self._progress(seconds), accent)
         last = max(1., config.NO_BLINK_ALERT_SEC+2*config.ALERT_INTERVAL_SEC)
         ticks = [config.NO_BLINK_ALERT_SEC+i*config.ALERT_INTERVAL_SEC for i in range(3)]
         centers = [min(half-13, max(13, half*v/last)) for v in ticks]
@@ -179,6 +259,13 @@ class MonitorMetrics(QWidget):
                 text(QRectF(centers[i]-15, bar_y+8, 30, 17), f'{value:g}s',
                      12 if T.DARK else 11, accent if highlight else T.C_TEXT2,
                      500 if highlight else 400, center)
+
+        # No need to lay out the frequency ring or microbreak bar on an
+        # elapsed-only tick. Qt may merge this region with larger updates.
+        damage = event.rect()
+        if damage.right() < half + 12 and damage.bottom() < height - 54:
+            p.end()
+            return
 
         # Arc is a frequency scale, not a progress/health percentage.
         ring = QRectF(half+24+(half-diameter)/2, center_y-diameter/2, diameter, diameter)

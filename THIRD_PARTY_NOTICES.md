@@ -14,6 +14,7 @@ obligations, including Qt/PyQt.
 | MediaPipe | https://github.com/google-ai-edge/mediapipe — Apache-2.0 |
 | Google MediaPipe SelfieSegmenter (landscape, float16, v1) | [Model information](https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter) · [Original model](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/1/selfie_segmenter_landscape.tflite) |
 | OpenCV | https://github.com/opencv/opencv — Apache-2.0 |
+| Intel Open Model Zoo open-closed-eye-0001 | [Model and checksum](https://github.com/openvinotoolkit/open_model_zoo/blob/2023.3.0/models/public/open-closed-eye-0001/model.yml) · [Original ONNX weights](https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1/open-closed-eye-0001/open_closed_eye.onnx) · [Apache-2.0](open-closed-eye-LICENSE.txt) |
 | Inter / Noto derived fonts | assets/fonts/README.md and bundled OFL files |
 | Polite / Sharp | akx notifications; CC0 option; sounds/akx-LICENSE.md |
 | Blip | BreakTimer commit b8156788e54e5f3f81cb6d232239bfcfb975bfd7; sounds/breaktimer-LICENSE.md (GPLv3) |

@@ -133,7 +133,7 @@ class VideoAdapterTests(unittest.TestCase):
         cfg.start()
         self.addCleanup(cfg.stop)
         with patch.object(self.bd.mp_vision.FaceLandmarker, 'create_from_options'):
-            self.detector = self.bd.BlinkDetector()
+            self.detector = self.bd.BlinkDetector(use_eye_model=False)  # Synthetic landmark sequence.
         self.addCleanup(self.detector.release)
         self.model = self.detector.landmarker.detect_for_video
         self.frame = self.bd.np.zeros((80, 120, 3), dtype='uint8')

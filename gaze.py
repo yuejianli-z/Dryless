@@ -62,10 +62,10 @@ def head_offset(marks, left, right, width, height):
     down = _axis(nose, marks[_FOREHEAD], marks[_CHIN], width, height)
     if not across or not down:
         return None
-    # Conservative image-space limits for foreshortening and steep pitch.
-    # Check depth too, since perspective can hide a turn in a 2-D projection.
+    # A high-mounted camera can place the nose far below the face midpoint
+    # even when both eyes are in plain view. Reject only extreme foreshortening.
     if (abs(across[0]) < .40 and abs(across[1]) < .65
-            and -.09 < down[0] < .17 and -.68 < down[1] < .52):
+            and -.22 < down[0] < .32 and -1.25 < down[1] < 1.25):
         return across[0]
     return None
 

@@ -34,6 +34,17 @@ def trace(hz, dip, *, reverse=False, duration=0, swap=False, frames=0):
 
 
 class SideGazeTests(unittest.TestCase):
+    def test_strict_gate_with_mixed_or_agreeing_eye_scores_during_a_turn(self):
+        # Re-run the transition sweep with a strong classifier and with a
+        # foreshortened far eye. Neither should erase the measured motion.
+        for cut in (.125, .20):
+            class WithScores(BlinkMotion):
+                def sample(self, now, eyes, *args, **kwargs):
+                    scores = tuple(.02 if v < cut else .96 for v in eyes)
+                    return super().sample(now, eyes, *args, scores=scores, **kwargs)
+            with patch(__name__ + '.BlinkMotion', WithScores):
+                self.test_auto_blink_during_gaze_transition()
+
     def test_auto_blink_during_gaze_transition(self):
         # Change gaze over 65 ms. Blink at 120 ms, before calibration settles.
         # Sweep the same 85 ms dip across 20 phases of each sample cadence.
@@ -85,7 +96,7 @@ class SideGazeTests(unittest.TestCase):
             with patch.multiple(bd.config, BLINK_RATIO_THRESHOLD=.4, PROCESS_EVERY_N_FRAMES=3,
                                 MIN_CLOSED_FRAMES=2, MIN_CLOSED_MS=0), patch.object(
                     bd.mp_vision.FaceLandmarker, 'create_from_options'):
-                detector = bd.BlinkDetector()
+                detector = bd.BlinkDetector(use_eye_model=False)  # Synthetic landmark sequence.
                 self.addCleanup(detector.release)
                 frame = bd.np.zeros((80, 120, 3), dtype='uint8')
                 frame[::2] = 40

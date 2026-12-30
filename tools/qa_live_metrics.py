@@ -57,6 +57,15 @@ try:
         check('detector metadata alone skips metrics redraw',not redraw.called)
         w._on_stats(dict(base,no_blink=9.1))
         check('visible time change redraws metrics',redraw.called)
+        check('elapsed updates only dirty the timer column',redraw.call_args.args ==
+              (0,0,metrics.width()//2,metrics.height()-54))
+        redraw.reset_mock()
+        w._on_stats(dict(base,no_blink=9.1,rolling_rate=45.001,microbreak_presence=300.001))
+        check('subpixel break and subdecimal rate changes do not repaint',not redraw.called
+              and metrics.rate==45.001 and metrics.state['microbreak_presence']==300.001)
+        w._on_stats(dict(base,no_blink=9.1,rolling_rate=45.1))
+        check('visible ring change repaints all metrics',redraw.called and not redraw.call_args.args)
+        w._on_stats(base)
     lights=(screen._status_dot,w.sidebar._face_dot,w.alert_strip._dot)
     clock=lights[0]._timer
     check('three alert lights share one active 33 ms timer',
@@ -68,7 +77,59 @@ try:
     w._on_stats(dict(base,alert_level=-1))
     check('normal lights keep a 2.8 s period and hidden card leaves clock',
           clock.receivers(clock.frame)==2 and lights[0]._pulse(1.4)==1 and lights[0]._pulse(2.8)==0)
+    def reading(t, value, **fields):
+        data=dict(base,eye_state='open',measurement_valid=True,clock_running=True,
+                  sample_time=t,no_blink=value,reminder_elapsed=value,alert_level=-1)
+        data.update(fields)
+        w._on_stats(data)
+    with patch('widgets.monitor_metrics.monotonic') as now:
+        receivers=clock.receivers(clock.timeout)
+        now.return_value=1.
+        reading(1.,1.)
+        now.return_value=1.13
+        reading(1.13,1.13)
+        check('interpolates between two confirmed samples on shared clock',
+              metrics._clock is clock and clock.receivers(clock.timeout)==receivers+1
+              and 1.<metrics._shown_seconds(1.18)<1.13 and metrics._shown_seconds(2.)==1.13)
+        now.return_value=1.18
+        check('ring and true reminder clock unchanged by interpolation',
+              metrics.rate==45 and metrics.state['reminder_elapsed']==1.13
+              and abs(metrics.blink_progress*18-1.065)<1e-6)
+        with patch.object(metrics,'update',wraps=metrics.update) as redraw:
+            reading(1.18,1.18)
+            check('new samples reuse one active pulse with no duplicate paints',
+                  not redraw.called and clock.receivers(clock.timeout)==receivers+1)
+            reading(1.19,0.,total=901)
+            check('reset immediately dirties elapsed column',redraw.call_count==1
+                  and redraw.call_args.args==(0,0,metrics.width()//2,metrics.height()-54))
+        check('blink snaps both text and rail to zero immediately',
+              metrics._shown_seconds(1.18)==metrics.blink_progress==0
+              and clock.receivers(clock.timeout)==receivers)
+        for i,blocked in enumerate((dict(eye_state='unknown'),dict(clock_running=False),
+                                    dict(measurement_valid=False),dict(microbreak_active=True))):
+            start=3.+i
+            now.return_value=start
+            reading(start,1.)
+            now.return_value=start+.12
+            reading(start+.12,1.12)
+            reading(start+.13,1.12,**blocked)
+            check(f'no motion across interruption {i}',
+                  metrics._segment is None and metrics._sample is None and clock.receivers(clock.timeout)==receivers)
+        now.return_value=10.
+        reading(10.,1.)
+        now.return_value=10.5
+        reading(10.5,1.5)
+        check('stale interval cannot slide',metrics._segment is None)
+        now.return_value=10.62
+        reading(10.62,1.62)
+        now.return_value=10.73
+        metrics._slide_frame()
+        check('caps duration and unsubscribes with no incoming frames',
+              metrics._segment is None and clock.receivers(clock.timeout)==receivers)
+        now.return_value=10.74
+        reading(10.74,1.74)
     w._on_nav('settings');app.processEvents()
+    check('hidden monitor has no elapsed animation',metrics._sample is None and clock.receivers(clock.timeout)==receivers)
     check('hidden monitor leaves sidebar running alone',clock.receivers(clock.frame)==1 and lights[1]._animating)
     w._on_nav('monitor');w.showMinimized();app.processEvents()
     check('minimizing suspends clock',not clock.isActive())
@@ -180,6 +241,17 @@ try:
                   metrics.ready==(eyes in ('open','resting')) and metrics.present==(presence in ('face','person')))
             check_status_layout(name,expected,geometries[-1])
         side_open=dict(opened,presence='face',side_view=True)
+        w._on_stats(side_open)
+        stable=QSignalSpy(screen.statusChanged)
+        for stamp,eye,side in ((1.,'closed',False),(1.1,'open',False),(1.23,'open',False),
+                               (1.26,'open',True),(1.3,'open',False),(1.46,'open',False)):
+            w._on_stats(dict(side_open,eye_state=eye,eye_open=eye=='open',side_view=side,sample_time=stamp))
+        check(lang+' side gaze survives blink and brief iris recovery',not len(stable) and screen._side_view)
+        w._on_stats(dict(side_open,side_view=False,sample_time=1.5))
+        check(lang+' sustained return to center clears gaze once',len(stable)==1 and not screen._side_view)
+        w._on_stats(dict(side_open,sample_time=1.6))
+        w._on_stats(dict(side_open,eye_state='unknown',side_view=False,sample_time=1.65))
+        check(lang+' unavailable tracking never blocks on gaze grace',not screen._side_view and not metrics.ready)
         w._on_stats(side_open)
         changes=QSignalSpy(screen.statusChanged)
         disp=ui.MonitorStatus()

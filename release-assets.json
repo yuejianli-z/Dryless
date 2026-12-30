@@ -13,6 +13,8 @@
   "assets/icons/octicons-LICENSE.txt": "da259c8bd0de62713ccdcf88910aebca810644f98c2c912bad814fc79ea778df",
   "face_landmarker.task": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
   "selfie_segmenter_landscape.tflite": "490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e",
+  "open-closed-eye.onnx": "4daa100034482525a26c9afb9297c16580a531189e66e3d2b2ac7d32becfd593",
+  "open-closed-eye-LICENSE.txt": "db231b35ec46df91df83044d2a5c376757833423911459743353f54ddb783c2e",
   "icon.ico": "20d830ef12fcf7b9b346eb820b8ed6001f075a6c59b4bcf3632e885f1076646c",
   "icon.png": "7ecbbf2ee6b04b10b872ed48abef02386649f9e448f1c73c8a0d3508380a66c2",
   "sounds/blip/alert0.wav": "21cafb3a872a6c8f0fb188bf9cfad4238309d47ddde356122220615364804305",

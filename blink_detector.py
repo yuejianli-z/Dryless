@@ -1,4 +1,5 @@
 """MediaPipe video adapter for Dryless blink recognition."""
+from collections import deque
 from pathlib import Path
 import ctypes
 import math
@@ -12,6 +13,7 @@ from mediapipe.tasks.python import vision as mp_vision
 
 import config
 from blink_motion import BlinkMotion, EyeState
+from eye_classifier import EyeClassifier
 from gaze import GAZE_INDICES, SideView, head_offset, pixel_point
 
 _FACE_MODEL = str(Path(__file__).resolve().with_name("face_landmarker.task"))
@@ -99,7 +101,7 @@ def _roi(frame, rect):
 
 
 class BlinkDetector:
-    def __init__(self):
+    def __init__(self, *, use_eye_model=True):
         # The buffer avoids path-encoding issues without a shared temp file.
         options = mp_vision.FaceLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_buffer=Path(_FACE_MODEL).read_bytes()),
@@ -116,6 +118,15 @@ class BlinkDetector:
         self._motion = BlinkMotion()
         self._side = SideView()
         self._rois = []
+        self._anchor = None
+        self._mesh_times = deque(maxlen=256)
+        self.mesh_hz = self.eye_scores = None
+        self.eye_quality = "unavailable"
+        try:
+            self._classifier = EyeClassifier() if use_eye_model else None
+        except (OSError, cv2.error):
+            # Preserve the geometric path on machines with a broken DNN backend.
+            self._classifier = None
         # detect_for_video is synchronous. Only the latest image size is kept,
         # and OpenCV replaces the destination on a format or resolution change.
         self._rgb = None
@@ -158,9 +169,30 @@ class BlinkDetector:
             return True
         for rect, before in self._rois:
             diff = cv2.absdiff(_roi(frame, rect), before)
-            if cv2.mean(diff)[0] >= 10:
+            if cv2.mean(diff)[0] >= (6 if self._anchor else 10):
                 return True
         return False
+
+    def _predict(self, frame, left, right):
+        if self._classifier is not None:
+            try:
+                return self._classifier.predict(frame, left, right)
+            except cv2.error:
+                self._classifier = None
+        return None
+
+    def _stable_eyes(self, frame, now):
+        """Reuse *positions* briefly, never a classification or a closure."""
+        if self._anchor is None or self._motion.fast or len(self._rois) != 2:
+            return None
+        stamp, marks, left, right = self._anchor
+        if not 0 < now - stamp < .12 or self.should_sample(frame):
+            return None
+        scores = self._predict(frame, left, right)
+        if not scores or min(scores) < .70:
+            return None
+        self.eye_scores = scores
+        return marks, left, right
 
     @property
     def eye_state(self):
@@ -184,37 +216,66 @@ class BlinkDetector:
         self._is_open = False
         self.needs_fast_sample = True
         self._rois.clear()
+        self._anchor = self.eye_scores = self.mesh_hz = None
+        self._mesh_times.clear()
+        self.eye_quality = "unavailable"
 
     def process_frame(self, frame, *, now=None, draw=True):
         """Process a captured BGR frame. All times are monotonic seconds."""
         now = time.monotonic() if now is None else now
-        self._rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=self._rgb)
-        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._rgb)
-        self._last_ms = max(self._last_ms + 1, int(now * 1000))
-        marks = self._detect(mp_img)
+        self.eye_scores = None
+        stable = self._stable_eyes(frame, now)
+        if stable is None:
+            self._anchor = None
+            self._rois.clear()
+            self._rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=self._rgb)
+            mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._rgb)
+            self._last_ms = max(self._last_ms + 1, int(now * 1000))
+            marks = self._detect(mp_img)
+            self._mesh_times.append(now)
+        else:
+            marks, left, right = stable
+        while self._mesh_times and now - self._mesh_times[0] > 2.:
+            self._mesh_times.popleft()
+        span = now - self._mesh_times[0] if self._mesh_times else 0.
+        self.mesh_hz = round((len(self._mesh_times) - 1) / span, 1) if span >= .75 else None
         self._shape = frame.shape
-        self._rois.clear()
         self.face_detected = marks is not None
+        self.eye_quality = "landmarks" if self.face_detected else "no_face"
         self.current_openness = 0.
         height, width = frame.shape[:2]
         eyes = yaw = None
         if self.face_detected:
-            left = _measure_eye(marks, LEFT_EYE_IDX, width, height)
-            right = _measure_eye(marks, RIGHT_EYE_IDX, width, height)
+            if stable is None:
+                left = _measure_eye(marks, LEFT_EYE_IDX, width, height)
+                right = _measure_eye(marks, RIGHT_EYE_IDX, width, height)
             if left and right and min(left[1], right[1]) >= .40 * max(left[1], right[1]):
                 eyes = left[0], right[0]
                 self.current_openness = sum(eyes) / 2
                 yaw = head_offset(marks, left, right, width, height)
+                self.eye_quality = "pose"
                 if yaw is not None:
                     weaker, stronger = sorted((_eye_contrast(frame, left), _eye_contrast(frame, right)))
                     # Reject featureless or extremely one-sided evidence.
                     # Low contrast never constitutes proof of closed eyes.
                     if weaker < max(3., stronger * .12):
                         yaw = None
+                        self.eye_quality = "contrast"
+                    else:
+                        if stable is None:
+                            self.eye_scores = self._predict(frame, left, right)
+                        self.eye_quality = ("ok" if self.eye_scores else
+                                            "crop" if self._classifier else "unavailable")
+                        if self.eye_quality == "crop":
+                            yaw = None
+        if yaw is None:
+            self.eye_scores = self._anchor = None
+            self._rois.clear()
 
         blinked = self._motion.sample(now, eyes, config.BLINK_RATIO_THRESHOLD,
                                       config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES,
-                                      face_present=self.face_detected, reliable_view=yaw is not None)
+                                      face_present=self.face_detected, reliable_view=yaw is not None,
+                                      scores=self.eye_scores)
         if blinked:
             self.blink_count += 1
         if blinked or not self.measurement_valid or not self._motion.valid or self.last_blink_time is None:
@@ -228,22 +289,32 @@ class BlinkDetector:
         else:
             self._side.reset()
         self._ratio = self._motion.ratio
+        if (self._is_open and not self.needs_fast_sample and self.eye_scores
+                and min(self.eye_scores) >= .70):
+            if stable is None:
+                self._anchor = (now, marks, left, right)
+        else:
+            self._anchor = None
         if eyes and (self.measurement_valid or self.calibrating):
             for _, span, points in (left, right):
-                if config.PROCESS_EVERY_N_FRAMES > 1 and not self.needs_fast_sample:
+                if (stable is None and not self.needs_fast_sample
+                        and (config.PROCESS_EVERY_N_FRAMES > 1 or self._anchor)):
                     cx = (points[0][0] + points[3][0]) * .5
                     cy = (points[0][1] + points[3][1]) * .5
                     x, y = max(0, int(cx - span * .55)), max(0, int(cy - span * .34))
                     rect = (x, y, int(span * 1.1), int(span * .58))
                     self._rois.append((rect, _roi(frame, rect)))
-                if draw:
+                if draw and self.reminder_valid:
                     color = ((74, 161, 78) if self._is_open else
-                             (179, 68, 68) if self.reminder_valid else (144, 147, 145))
+                             (179, 68, 68))
                     cv2.polylines(frame, [np.array(points, dtype=np.int32)],
                                   True, color, 1, cv2.LINE_AA)
 
         baseline = self._motion.baselines
         debug = {
+            "mesh_refreshed": stable is None,
+            "eye_quality": self.eye_quality,
+            "eye_scores": self.eye_scores,
             "openness": self.current_openness,
             "baseline": sum(baseline) / 2 if baseline else None,
             "ratio": self._ratio,
@@ -268,6 +339,7 @@ class BlinkDetector:
     def release(self):
         self._side.reset()
         self._rois.clear()
+        self._anchor = self._classifier = None
         self._rgb = None
         self._adapter = None
         self.landmarker.close()
