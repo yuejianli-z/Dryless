@@ -35,6 +35,7 @@ from PyQt6.QtGui import (
 import config
 from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
+from person_presence import PresenceTracker
 from blink_motion import EyeState, MonitorStatus, OpenEyeClock
 from live_metrics import ObservedBlinkWindows
 import history_store
@@ -171,12 +172,14 @@ class DetectorWorker(QThread):
             self._preview_pending = False
             return image
 
-    def _update_reminders(self, state, blinked, now):
+    def _update_reminders(self, state, blinked, now, *, presence=None):
         # Presence drives microbreaks. Only confirmed open eyes can start audio.
         reset = self._reset_clock.is_set()
         if reset:
             self._reset_clock.clear()
-        micro = self._microbreak.update(state != EyeState.ABSENT, now, self._paused)
+        present = (presence in ("person", "face") if presence is not None
+                   else state != EyeState.ABSENT)
+        micro = self._microbreak.update(present, now, self._paused)
         transition = micro['started'] or micro['ended']
         clock = self._open_clock
         was_open = clock.running
@@ -246,6 +249,7 @@ class DetectorWorker(QThread):
     def run(self):
         cap = None
         windows = None
+        presence_tracker = PresenceTracker()
         try:
             if self._stop_requested.is_set():
                 return
@@ -343,12 +347,14 @@ class DetectorWorker(QThread):
                     break
                 state = self._detector.eye_state
                 face = state != EyeState.ABSENT
+                presence = presence_tracker.sample(sample_time, None if missing else frame, face)
+                side_view = getattr(self._detector, "side_view", False)
                 if not missing:
                     policy.observed(sample_time, frame, face, visible)
                 display_state = monitor_status.sample(sample_time, state)
                 valid = state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING)
                 live = windows.sample(sample_time, state, blinked)
-                level, micro = self._update_reminders(state, blinked, sample_time)
+                level, micro = self._update_reminders(state, blinked, sample_time, presence=presence)
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)
@@ -360,7 +366,8 @@ class DetectorWorker(QThread):
                 if draw:
                     self._publish_frame(frame, generation)
                     last_preview = sample_time
-                event = (state, display_state, level, micro["active"], self._paused, self._foreground)
+                event = (state, display_state, presence, side_view, level, micro["active"],
+                         self._paused, self._foreground)
                 if (event != last_event or live['completed']
                         or sample_time - last_ui >= (0.10 if self._foreground else 1.0)):
                     last_event = event
@@ -370,6 +377,8 @@ class DetectorWorker(QThread):
                         "microbreak_active": micro["active"],
                         "microbreak_remaining": micro["remaining_seconds"],
                         "face": face,
+                        "presence": presence,
+                        "side_view": side_view,
                         "measurement_valid": valid,
                         "sample_hz": policy.sample_hz,
                         "eye_state": state.value,
@@ -399,6 +408,7 @@ class DetectorWorker(QThread):
                 self.errorReported.emit(str(error))
         finally:
             self._running = False
+            presence_tracker.close()
             if cap is not None:
                 cap.release()
             if self._alert:

@@ -12,6 +12,7 @@ obligations, including Qt/PyQt.
 | PyQt6 | https://www.riverbankcomputing.com/software/pyqt — GPLv3 distribution |
 | Qt 6 | https://www.qt.io/licensing/open-source-lgpl-obligations — retain actual module terms |
 | MediaPipe | https://github.com/google-ai-edge/mediapipe — Apache-2.0 |
+| Google MediaPipe SelfieSegmenter (landscape, float16, v1) | [Model information](https://developers.google.com/edge/mediapipe/solutions/vision/image_segmenter) · [Original model](https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter_landscape/float16/1/selfie_segmenter_landscape.tflite) |
 | OpenCV | https://github.com/opencv/opencv — Apache-2.0 |
 | Inter / Noto derived fonts | assets/fonts/README.md and bundled OFL files |
 | Polite / Sharp | akx notifications; CC0 option; sounds/akx-LICENSE.md |

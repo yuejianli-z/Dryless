@@ -141,6 +141,7 @@ class MonitorScreen(QWidget):
         self._sound_enabled = bool(config.SOUND_ENABLED)
         self._camera_state = "off"
         self._last_state = None
+        self._side_view = False
         self._live_samples = []
         self._history_key = None
         self._error = None
@@ -352,6 +353,7 @@ class MonitorScreen(QWidget):
 
     def resetSession(self):
         self._last_state = None
+        self._side_view = False
         self._error = None
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
@@ -535,8 +537,14 @@ class MonitorScreen(QWidget):
         running = self._camera_state == "running" and not self._error
         observed = _eye_state(state)
         eyes = state.get("display_eye_state", observed)
+        presence = state.get("presence")
         # A short closure keeps the normal status and rate visible, without a cue.
         ready = running and eyes in ("open", "closed", "opening", "resting")
+        # Hold the last reliable angle through a blink or a filtered tracking gap.
+        if not ready or presence is None:
+            self._side_view = False
+        elif observed == "open":
+            self._side_view = presence == "face" and bool(state.get("side_view"))
         micro_active = running and bool(state.get("microbreak_active")) and not self._paused
         can_alert = running and observed == "open" and not self._paused and not micro_active
         level = max(-1, min(2, int(state.get("alert_level", -1)))) if can_alert else -1
@@ -559,24 +567,39 @@ class MonitorScreen(QWidget):
         elif micro_active:
             status_key, status = "detected", _tr("该起来活动一下了", "Time to move")
             body = _tr(f"已连续在场 {PRESENCE_MINUTES} 分钟，起来活动一下吧。", f"You’ve been here for {PRESENCE_MINUTES} minutes. Take a short walk.")
-        elif eyes == "absent":
+        elif not ready and presence == "person":
+            status_key, status = "waiting", _tr("在场，未见正脸", "Present, no clear face")
+            body = _tr("已检测到有人在场，识别到人脸后自动恢复眨眼监测。",
+                       "Blink tracking resumes when your face is in view.")
+        elif not ready and presence == "away":
+            status_key, status = "no_face", _tr("未检测到人", "No person detected")
+            body = _tr("回到画面中后，眨眼监测会自动恢复。", "Blink tracking resumes when you return to view.")
+        elif not ready and presence == "checking":
+            status_key, status = "waiting", _tr("正在确认在场状态", "Checking presence")
+            body = _tr("识别到人脸后，自动继续记录眨眼。", "Blink tracking resumes when your face is in view.")
+        elif eyes == "absent" and presence is None:
             status_key, status = "no_face", _tr("未识别到人脸", "No face detected")
             body = _tr("请正对摄像头，识别人脸后继续监测。", "Face the camera to resume monitoring.")
         elif eyes == "calibrating":
             status_key, status = "waiting", _tr("正在校准", "Calibrating")
             body = _tr("请自然睁眼，轻眨一次。", "Open your eyes naturally and blink once.")
+        elif not ready and presence is not None:
+            status_key, status = "waiting", _tr("等待恢复", "Waiting to resume")
+            body = _tr("识别稳定后，自动继续记录眨眼。", "Blink tracking will resume automatically.")
         elif not ready:
             status_key, status = "waiting", _tr("暂时看不清眼睛", "Eyes not in clear view")
             body = _tr("看清双眼后会自动继续记录。", "Blink tracking will resume when both eyes are visible.")
         elif eyes == "resting":
-            status_key, status = "detected", _tr("闭眼休息中", "Resting")
+            status_key = "detected"
+            status = _tr("双眼已闭合", "Eyes closed") if presence is not None else _tr("闭眼休息中", "Resting")
             body = _tr("闭眼时不会提醒眨眼，睁眼后重新计时。", "No blink reminders while your eyes are closed. The timer restarts when you open them.")
         elif level >= 0:
             status_key, status = f"alert_{level}", _tr("记得眨一下眼", "Time for a blink")
             seconds = max(0., float(state.get("no_blink", 0)))
             body = _tr(f"已睁眼 {seconds:.1f} 秒，轻轻眨一下吧。", f"Eyes open for {seconds:.1f} seconds. Try a gentle blink.")
         else:
-            status_key, status = "detected", _tr("监测中", "Monitoring")
+            status_key = "detected"
+            status = _tr("侧视监测中", "Side-view monitoring") if self._side_view else _tr("监测中", "Monitoring")
             body = (self._error_message(self._alert_error, audio=True) if self._alert_error else
                     _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active."))
 
@@ -594,7 +617,7 @@ class MonitorScreen(QWidget):
                              for message in (self._error, self._alert_error) if message)
         if self._message_body.accessibleDescription() != details:
             self._message_body.setAccessibleDescription(details)
-        self.metrics.setState(state, ready, running, self._paused)
+        self.metrics.setState(state, ready, running, self._paused, status)
         if changed:
             self.statusChanged.emit(status_key, status)
 

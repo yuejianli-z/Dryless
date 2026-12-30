@@ -144,6 +144,42 @@ class UserStateTests(unittest.TestCase):
             self.assertEqual((t.blinks, t.clock.elapsed), (0, 0.))
             self.assertEqual(t.live['valid_seconds'], before)
 
+    def test_rest_requires_two_full_seconds_of_deep_bilateral_closure(self):
+        for hz in (10, 15, 30, 60):
+            with self.subTest(hz=hz):
+                t = Timeline(hz=hz)
+                t.feed(OPEN, hz)
+                # The first closed sample starts the interval at zero.
+                for _ in range(2 * hz):
+                    self.assertEqual(t.feed(CLOSED), EyeState.CLOSED)
+                self.assertEqual(t.feed(CLOSED), EyeState.RESTING)
+                self.assertEqual(t.feed(OPEN), EyeState.OPEN)
+                self.assertEqual((t.blinks, t.live['blinks'], t.clock.elapsed), (0, 0, 0.))
+
+    def test_unreliable_or_partial_closure_cannot_accumulate_rest_or_a_blink(self):
+        # Both shallow and asymmetric readings can pass the ordinary blink
+        # threshold. Neither is sufficient evidence for sustained closure.
+        for pair, flags in (((.16, .16), {}), ((.08, .19), {}), ((.19, .08), {}),
+                            (None, {}), (None, dict(face_present=False)),
+                            (CLOSED, dict(reliable_view=False))):
+            for intermittent in (False, True):
+                with self.subTest(pair=pair, flags=flags, intermittent=intermittent):
+                    motion = BlinkMotion()
+                    for i in range(20):
+                        self.assertFalse(motion.sample(i/20, OPEN, .60, 0))
+                    self.assertEqual(motion.state, EyeState.OPEN)
+                    for i in range(80):
+                        # Include a single bad observation just before two
+                        # seconds, then another uninterrupted 1.95 s.
+                        bad = not intermittent or i == 39
+                        hit = motion.sample(1 + i/20, pair if bad else CLOSED, .60, 0,
+                                            **(flags if bad else {}))
+                        self.assertFalse(hit)
+                        self.assertNotEqual(motion.state, EyeState.RESTING)
+                    for i in range(10):
+                        self.assertFalse(motion.sample(5 + i/20, OPEN, .60, 0))
+                    self.assertEqual(motion.state, EyeState.OPEN)
+
     def test_asymmetric_or_occluded_eye_is_not_proof_of_rest(self):
         for threshold in (.4, .6, .8):
             for pair in ((.08, .22), (.30, .08)):

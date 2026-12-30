@@ -124,6 +124,13 @@ def run(app, output, camera=False):
             detector.process_frame(blank)
             check("pinned-landmark-converter", detector._adapter is not None)
             check('model-loaded-no-face-on-black', not detector.face_detected)
+            from person_presence import PresenceTracker
+            presence = PresenceTracker()
+            try:
+                states = [presence.sample(t, blank, False) for t in (0., .46, .83)]
+                check('person-model-no-body-on-black', states == ['checking', 'checking', 'away'])
+            finally:
+                presence.close()
             policy = CapturePolicy()
             for i in range(6):
                 policy.observed(i / 15, blank, False, False)

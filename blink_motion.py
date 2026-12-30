@@ -77,9 +77,9 @@ class OpenEyeClock:
         # deliberately independent of whether a blink can be counted.
         observed = state in (EyeState.OPEN, EyeState.CLOSED)
         interrupted = self._state == EyeState.CLOSED and (not observed or dt > self.MAX_SPAN)
-        # Reopening can arrive exactly at the rest boundary, without any
-        # intervening frame classified as RESTING.
-        ended_rest = (self._closed_at is not None and state == EyeState.OPEN
+        # Clear the countdown at the end of a possible short blink. The
+        # stronger confirmation used for the UI can arrive much later.
+        ended_rest = (self._closed_at is not None and (state == EyeState.OPEN or self.elapsed > 0)
                       and now - self._closed_at >= self.REST - 1e-9)
         if state != EyeState.CLOSED:
             self._closed_at = None
@@ -106,6 +106,10 @@ class OpenEyeClock:
 class BlinkMotion:
     """Compare each eye with its own open baseline, then confirm on reopening."""
 
+    # The adjustable blink gate is intentionally separate from the stronger
+    # evidence needed to tell the user that both eyes have stayed closed.
+    SUSTAINED_SECONDS = 2.0
+
     def __init__(self):
         self._history = (deque(maxlen=30), deque(maxlen=30))
         self._pose = []
@@ -115,6 +119,7 @@ class BlinkMotion:
         self.state = EyeState.CALIBRATING
         self._armed = False
         self._shut_since = None
+        self._deep_since = None
         self._uncertain_since = None
         self._startup = deque(maxlen=_CALIBRATION_SAMPLES)
         self._narrow_ref = self._narrow_dip = None
@@ -231,7 +236,8 @@ class BlinkMotion:
         deep = (lo + hi) / 2 < threshold or lo < .85 * threshold
         return hi < min(.90, threshold + .12) and deep
 
-    def sample(self, now, eyes, threshold, min_ms, min_frames=0, *, face_present=True):
+    def sample(self, now, eyes, threshold, min_ms, min_frames=0, *,
+               face_present=True, reliable_view=True):
         """Confirm on reopening. A positive frame count replaces the time gate."""
         gap = 0 if self._last is None else now - self._last
         if min_frames:
@@ -239,6 +245,7 @@ class BlinkMotion:
         settings = (threshold, min_ms, min_frames)
         if gap > OpenEyeClock.MAX_SPAN or gap < 0 or settings != self._settings:
             self._reset_closure()
+            self._deep_since = None
             self._pose.clear()
             self._clear_startup()
             self._armed = False
@@ -260,9 +267,10 @@ class BlinkMotion:
         self._settings = settings
         self.valid = self.calibrating = self.fast = False
         self.ratio = None
-        if (not face_present or not math.isfinite(now) or eyes is None or len(eyes) != 2
+        if (not face_present or not reliable_view or not math.isfinite(now) or eyes is None or len(eyes) != 2
                 or not all(math.isfinite(v) and 0 <= v <= .80 for v in eyes)):
             self._reset_closure()
+            self._deep_since = None
             self._pose.clear()
             self._clear_startup()
             self.state = EyeState.UNKNOWN if face_present else EyeState.ABSENT
@@ -379,13 +387,23 @@ class BlinkMotion:
             state = EyeState.UNKNOWN
         else:
             state = EyeState.OPEN
-        was_rest = (self._shut_since is not None
+        # End a possible blink at 800 ms. Showing a sustained closure needs
+        # continuous, much stronger bilateral evidence after a known open.
+        too_long = (self._shut_since is not None
                     and now - self._shut_since >= OpenEyeClock.REST - 1e-9)
+        deep = closed and high <= .55 and self.ratio <= .48 and max(eyes) <= .14
+        if not deep:
+            self._deep_since = None
+        elif self._deep_since is None and self._armed:
+            self._deep_since = now
         if state == EyeState.CLOSED:
             if self._shut_since is None:
                 self._shut_since = now
-            elif was_rest:
+            elif (self._deep_since is not None
+                  and now - self._deep_since >= self.SUSTAINED_SECONDS - 1e-9):
                 state = EyeState.RESTING
+            elif too_long and self._deep_since is None:
+                state = EyeState.UNKNOWN
         elif state != EyeState.OPENING:
             self._shut_since = None
         if state != EyeState.UNKNOWN:
@@ -396,7 +414,7 @@ class BlinkMotion:
             # Do not keep a pending blink armed through an extended occlusion.
             self._armed = self._qualified = False
             self._dip = None
-        if was_rest:
+        if too_long:
             self._armed = False
             self._dip = None
         blink = blink and self._armed and state == EyeState.OPEN

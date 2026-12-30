@@ -9,6 +9,7 @@ on:
       - 'requirements-windows.lock'
       - 'release-assets.json'
       - 'face_landmarker.task'
+      - 'selfie_segmenter_landscape.tflite'
       - 'icon.ico'
       - 'icon.png'
       - 'assets/**'

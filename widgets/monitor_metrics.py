@@ -33,24 +33,34 @@ class MonitorMetrics(QWidget):
         self.ready = False
         self.running = False
         self.paused = False
+        self.present = False
         self._display_key = None
         self._fonts = {}
 
-    def setState(self, state, ready, running, paused):
+    def setState(self, state, ready, running, paused, status=None):
         self.state = dict(state)
         self.ready, self.running, self.paused = ready, running, paused
+        presence = state.get('presence')
+        self.present = presence in ('face', 'person') if presence is not None else bool(state.get('face'))
         value = self.rate
         # A blink can change the description without changing any painted value.
         description = _tr('最近 60 秒 ', 'Last 60 seconds ') + (
             f'{value:.1f} /min' if value is not None else _tr('暂无数据', 'No data'))
+        name = _tr('实时眨眼与微休息', 'Live blinks and microbreak')
         if running:
             total = state.get('total')
             if total is not None:
-                description += _tr(f'。本次眨眼 {total} 次', f'. Blinks this session {total}')
-            eyes = _EYE_LABELS.get(state.get('display_eye_state', state.get('eye_state')))
-            if eyes:
-                description += _tr('。', '. ') + _tr(*eyes)
-        name = _tr('实时眨眼与微休息', 'Live blinks and microbreak')
+                count = _tr(f'本次眨眼 {total} 次', f'Blinks this session {total}')
+                description += _tr('。', '. ') + count
+                # Windows UI Automation exposes the name more reliably than the description.
+                if presence is not None:
+                    name += ' · ' + count
+            if presence is not None and status:
+                description += _tr('。', '. ') + status
+            else:
+                eyes = _EYE_LABELS.get(state.get('display_eye_state', state.get('eye_state')))
+                if eyes:
+                    description += _tr('。', '. ') + _tr(*eyes)
         if self.accessibleName() != name:
             self.setAccessibleName(name)
         if self.accessibleDescription() != description:
@@ -58,7 +68,7 @@ class MonitorMetrics(QWidget):
 
         # Detector metadata and minute history can change without changing a pixel.
         key = (
-            ready, running, paused, value, state.get('face'), state.get('no_blink'),
+            ready, running, paused, value, self.present, state.get('no_blink'),
             state.get('reminder_elapsed'), state.get('alert_level'),
             state.get('microbreak_active'), state.get('microbreak_presence'),
             config.NO_BLINK_ALERT_SEC, config.ALERT_INTERVAL_SEC, config.LANGUAGE, T.APPEARANCE,
@@ -195,7 +205,7 @@ class MonitorMetrics(QWidget):
             caption = _tr('休息提醒中', 'Break reminder active')
         elif self.paused:
             caption = _tr('提醒已暂停', 'Alerts paused')
-        elif not self.running or not self.state.get('face'):
+        elif not self.running or not self.present:
             caption = _tr('等待在场检测', 'Waiting for presence')
         text(QRectF(half, y, width-half, 23), caption, 13, align=Qt.AlignmentFlag.AlignRight)
         track(QRectF(0, y+28, width, 5), 1. if micro else self.break_progress, T.BRAND if micro else T.CONTROL_FOCUS)

@@ -4,6 +4,7 @@ from PyInstaller.utils.hooks import collect_dynamic_libs, copy_metadata
 
 ROOT = Path.cwd()
 data = [("face_landmarker.task", "."), ("icon.ico", "."), ("icon.png", "."),
+        ("selfie_segmenter_landscape.tflite", "."),
         ("assets/fonts", "assets/fonts"), ("assets/icons", "assets/icons"),
         ("LICENSE", "."), ("THIRD_PARTY_NOTICES.md", "."),
         ("release-assets.json", ".")]

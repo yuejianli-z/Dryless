@@ -12,12 +12,14 @@ from mediapipe.tasks.python import vision as mp_vision
 
 import config
 from blink_motion import BlinkMotion, EyeState
+from gaze import GAZE_INDICES, SideView, head_offset, pixel_point
 
 _FACE_MODEL = str(Path(__file__).resolve().with_name("face_landmarker.task"))
 LEFT_EYE_IDX = [362, 385, 387, 263, 373, 380]
 RIGHT_EYE_IDX = [33, 160, 158, 133, 153, 144]
 _EYES = (*LEFT_EYE_IDX, *RIGHT_EYE_IDX)
 _EYE_COUNT = max(_EYES) + 1
+_TRACKED = (*_EYES, *GAZE_INDICES)
 
 
 def _sparse_adapter(task):
@@ -33,16 +35,17 @@ def _sparse_adapter(task):
         return None
 
 
-def _eye_points(result, convert):
-    """Convert only the 12 used landmarks before their native result is closed."""
+def _eye_points(result, convert, indices=_EYES):
+    """Copy the requested landmarks before their native result is closed."""
     if not result.face_landmarks_count:
         return None
     face = result.face_landmarks[0]
     if face.landmarks_count < _EYE_COUNT:
         return []
-    points = [None] * _EYE_COUNT
-    for index in _EYES:
-        points[index] = convert(face.landmarks[index])
+    points = [None] * face.landmarks_count
+    for index in indices:
+        if index < len(points):
+            points[index] = convert(face.landmarks[index])
     return points
 
 
@@ -51,13 +54,10 @@ def _measure_eye(landmarks, indices, width, height):
         return None
     points = []
     for i in indices:
-        p = landmarks[i]
-        if p is None or not (0 <= p.x <= 1 and 0 <= p.y <= 1):
+        point = pixel_point(landmarks[i], width, height)
+        if point is None:
             return None
-        for score in (getattr(p, "presence", None), getattr(p, "visibility", None)):
-            if score is not None and not score >= .5:
-                return None
-        points.append((p.x * width, p.y * height))
+        points.append(point)
     # Measure perpendicular to the corner axis in pixels. This compensates
     # for in-plane head tilt and for non-square video aspect ratios.
     dx = points[3][0] - points[0][0]
@@ -97,6 +97,7 @@ class BlinkDetector:
         self._adapter = _sparse_adapter(self.landmarker)
         self._last_ms = -1
         self._motion = BlinkMotion()
+        self._side = SideView()
         self._rois = []
         # detect_for_video is synchronous. Only the latest image size is kept,
         # and OpenCV replaces the destination on a format or resolution change.
@@ -122,7 +123,7 @@ class BlinkDetector:
                 self._last_ms += 1
             else:
                 try:
-                    return _eye_points(result, convert)
+                    return _eye_points(result, convert, _TRACKED)
                 except Exception:
                     # Reuse this inference with the stock converter. No second
                     # inference or mutable global adapter, even on fallback.
@@ -149,11 +150,16 @@ class BlinkDetector:
         return self._motion.state
 
     @property
+    def side_view(self):
+        return self._side.active
+
+    @property
     def reminder_valid(self):
         return self.eye_state in (EyeState.OPEN, EyeState.CLOSED, EyeState.OPENING, EyeState.RESTING)
 
     def tracking_lost(self, now):
         """A failed read breaks closure evidence, unlike a deliberate stride."""
+        self._side.reset()
         self._motion.sample(now, None, config.BLINK_RATIO_THRESHOLD,
                             config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES, face_present=False)
         self.face_detected = self.measurement_valid = self.calibrating = False
@@ -174,17 +180,18 @@ class BlinkDetector:
         self.face_detected = marks is not None
         self.current_openness = 0.
         height, width = frame.shape[:2]
-        eyes = None
+        eyes = yaw = None
         if self.face_detected:
             left = _measure_eye(marks, LEFT_EYE_IDX, width, height)
             right = _measure_eye(marks, RIGHT_EYE_IDX, width, height)
             if left and right and min(left[1], right[1]) >= .40 * max(left[1], right[1]):
                 eyes = left[0], right[0]
                 self.current_openness = sum(eyes) / 2
+                yaw = head_offset(marks, left, right, width, height)
 
         blinked = self._motion.sample(now, eyes, config.BLINK_RATIO_THRESHOLD,
                                       config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES,
-                                      face_present=self.face_detected)
+                                      face_present=self.face_detected, reliable_view=yaw is not None)
         if blinked:
             self.blink_count += 1
         if blinked or not self.measurement_valid or not self._motion.valid or self.last_blink_time is None:
@@ -193,6 +200,10 @@ class BlinkDetector:
         self.calibrating = self._motion.calibrating
         self.needs_fast_sample = self._motion.fast
         self._is_open = self.eye_state == EyeState.OPEN
+        if self._is_open and yaw is not None:
+            self._side.sample(now, yaw, marks, left, right, width, height)
+        else:
+            self._side.reset()
         self._ratio = self._motion.ratio
         if eyes and (self.measurement_valid or self.calibrating):
             for _, span, points in (left, right):
@@ -232,6 +243,7 @@ class BlinkDetector:
         self.last_blink_time = None
 
     def release(self):
+        self._side.reset()
         self._rois.clear()
         self._rgb = None
         self._adapter = None

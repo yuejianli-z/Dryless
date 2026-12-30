@@ -20,6 +20,14 @@ checks=[]
 def check(name, value):
     checks.append({'name':name, 'pass':bool(value)})
 
+def check_status_layout(name, expected, geometry):
+    body=screen._message_body
+    check(name+' fits fixed layout',
+          all(lbl.fontMetrics().horizontalAdvance(expected)<=lbl.contentsRect().width()+1
+              for lbl in (screen._status_lbl,w.sidebar._face_label))
+          and body.heightForWidth(body.width())<=body.height()+1
+          and (metrics.geometry().getRect(),screen._state_section.geometry().getRect())==geometry)
+
 w=ui.DrylessApp(start_worker=False);w.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating,True);w.show();w.resize(1100,700)
 w._set_camera_state('running');w._accept_camera=True
 base=dict(face=True, eye_ratio=.8, eye_open=True, rate=45., rolling_rate=45., rolling_valid_seconds=60., no_blink=9., reminder_elapsed=9., total=900, session_sec=4000, alert_level=0, microbreak_presence=300., minute_history=[12, 22], minute_valid_seconds=[60,60])
@@ -134,11 +142,7 @@ try:
                   screen._status_lbl.text()==w.sidebar._face_label.text()==expected
                   and not w.alert_strip.isVisible() and metrics.blink_progress==0)
             body=screen._message_body
-            check(f'{lang} {eyes} fits fixed layout',
-                  all(lbl.fontMetrics().horizontalAdvance(expected)<=lbl.contentsRect().width()+1
-                      for lbl in (screen._status_lbl,w.sidebar._face_label))
-                  and body.heightForWidth(body.width())<=body.height()+1
-                  and (metrics.geometry().getRect(),screen._state_section.geometry().getRect())==geometries[-1])
+            check_status_layout(f'{lang} {eyes}',expected,geometries[-1])
             if eyes=='calibrating':
                 check(lang+' calibration guidance',('自然睁眼' if lang=='zh' else 'Open your eyes naturally') in body.text())
             if eyes=='resting':
@@ -149,6 +153,61 @@ try:
             w.setPaused(True);w._on_stats(snapshot)
             check(f'{lang} {eyes} preserves pause',screen._status_key==w.sidebar._status_key=='paused')
             w.setPaused(False)
+        title='实时眨眼与微休息' if lang=='zh' else 'Live blinks and microbreak'
+        count=title+(' · 本次眨眼 900 次' if lang=='zh' else ' · Blinks this session 900')
+        check(lang+' legacy snapshot keeps its accessible name',metrics.accessibleName()==title)
+        for presence,eyes,side,zh,en in (
+            ('person','absent',False,'在场，未见正脸','Present, no clear face'),
+            ('away','absent',False,'未检测到人','No person detected'),
+            ('checking','absent',False,'正在确认在场状态','Checking presence'),
+            ('face','unknown',True,'等待恢复','Waiting to resume'),
+            ('face','calibrating',False,'正在校准','Calibrating'),
+            ('face','resting',True,'双眼已闭合','Eyes closed'),
+            ('face','open',False,'监测中','Monitoring'),
+            ('face','open',True,'侧视监测中','Side-view monitoring'),
+        ):
+            expected=zh if lang=='zh' else en
+            name=f'{lang} {presence} {eyes} side={side}'
+            snapshot=dict(opened,presence=presence,side_view=side,eye_state=eyes,display_eye_state=eyes,
+                          face=presence=='face',eye_open=eyes=='open',measurement_valid=eyes in ('open','resting'),
+                          alert_level=-1 if eyes=='open' else 2,no_blink=0,reminder_elapsed=0)
+            w._on_stats(snapshot);app.processEvents()
+            check(name+' shared status and accessible count',
+                  screen._status_lbl.text()==w.sidebar._face_label.text()==expected
+                  and metrics.accessibleName()==count and expected in metrics.accessibleDescription()
+                  and not w.alert_strip.isVisible() and metrics.blink_progress==0)
+            check(name+' separates blink tracking from microbreak presence',
+                  metrics.ready==(eyes in ('open','resting')) and metrics.present==(presence in ('face','person')))
+            check_status_layout(name,expected,geometries[-1])
+        side_open=dict(opened,presence='face',side_view=True)
+        w._on_stats(side_open)
+        changes=QSignalSpy(screen.statusChanged)
+        disp=ui.MonitorStatus()
+        with patch.object(metrics,'setAccessibleName',wraps=metrics.setAccessibleName) as rename:
+            for i,raw in enumerate(('open','closed','opening','unknown','absent','open')):
+                visible=disp.sample(i/10,ui.EyeState(raw)).value
+                w._on_stats(dict(side_open,eye_state=raw,display_eye_state=visible,eye_open=raw=='open',
+                                 side_view=raw=='open',face=raw!='absent',presence='checking' if raw=='absent' else 'face',
+                                 measurement_valid=raw not in ('absent','unknown'),no_blink=i/10,
+                                 alert_level=-1 if raw=='open' else 2))
+                check(f'{lang} side-view blink {i} holds status without stale alert',
+                      len(changes)==0 and metrics.rate==45 and not w.alert_strip.isVisible())
+            check(lang+' live count name stays stable across frames',not rename.called)
+            w._on_stats(dict(side_open,total=901))
+            check(lang+' a blink updates the readable count once',
+                  rename.call_count==1 and metrics.accessibleName()==count.replace('900','901'))
+        w._on_stats(dict(side_open,alert_level=1))
+        check(lang+' valid side-view alert still appears',screen._status_key=='alert_1' and w.alert_strip.isVisible())
+        person=dict(opened,face=False,eye_open=False,eye_state='absent',presence='person',measurement_valid=False)
+        w._on_stats(dict(person,microbreak_active=True))
+        check(lang+' person preserves active microbreak',
+              screen._status_lbl.text()==('该起来活动一下了' if lang=='zh' else 'Time to move'))
+        w.setPaused(True);w._on_stats(person)
+        check(lang+' person preserves manual pause',screen._status_key==w.sidebar._status_key=='paused')
+        w.setPaused(False)
+        w._set_camera_state('off')
+        check(lang+' stopped session clears live count name',metrics.accessibleName()==title)
+        w._set_camera_state('running')
     check('language does not move metrics',geometries[0]==geometries[1])
     screen.update_state(dict(base,eye_state='unknown',measurement_valid=True))
     check('explicit uncertainty overrides a measurable eye ratio',

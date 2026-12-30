@@ -67,6 +67,17 @@ class WorkerTest(unittest.TestCase):
         self.sample(1238)
         self.assertEqual(self.events, [0])
 
+    def test_body_without_face_tracks_presence_but_never_arms_blink_reminders(self):
+        for i in range(120):
+            level, micro = self.worker._update_reminders(EyeState.ABSENT, False, i / 10, presence='person')
+            self.assertEqual(level, -1)
+        self.assertAlmostEqual(micro['presence_seconds'], 11.9)
+        self.assertEqual(self.worker._reminder_elapsed, 0.)
+        for i in range(120, 181):
+            _, micro = self.worker._update_reminders(EyeState.ABSENT, False, i / 10, presence='away')
+        self.assertEqual(micro['presence_seconds'], 0.)
+        self.assertFalse(self.events)
+
     def test_invalid_frames_do_not_repeatedly_cancel_audio(self):
         self.sample(0)
         self.worker._alert.reset_mock()
