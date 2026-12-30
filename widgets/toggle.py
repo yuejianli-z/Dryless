@@ -60,10 +60,10 @@ class Toggle(QWidget):
     def paintEvent(self, _e):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        bg = QColor(T.BRAND_MID) if self._value else QColor("#D0CBC3")
+        bg = QColor(T.BRAND_MID) if self._value else QColor(T.CONTROL_BORDER)
         p.setBrush(QBrush(bg))
         p.setPen(Qt.PenStyle.NoPen)
         p.drawRoundedRect(0, 0, self._w, self._h, self._h / 2, self._h / 2)
         # knob
-        p.setBrush(QBrush(QColor("#FFFFFF")))
+        p.setBrush(QBrush(QColor(T.C_CARD if self._value and T.DARK else "#FFFFFF")))
         p.drawEllipse(self._knob, 2, self._h - 4, self._h - 4)

@@ -34,27 +34,43 @@ class BlinkWindows:
         self.buckets = {}
         self.next_minute = 0
 
+    def _minute_index(self, now):
+        # Absolute edges are authoritative. Subtraction can round to either side
+        # at the very same edge, even for normal monotonic clock readings.
+        i = int((now - self.start) // WINDOW_SECONDS)
+        if now >= self.start + (i + 1) * WINDOW_SECONDS:
+            return i + 1
+        if i and now < self.start + i * WINDOW_SECONDS:
+            return i - 1
+        return i
+
     def sample(self, now, valid, blinked):
         now = float(now)
         if not math.isfinite(now) or now < self.start or (self.previous is not None and now < self.previous):
             raise ValueError('Samples must have finite, monotonic times')
         continuous = (self.previous is not None and valid and self.previous_valid
                       and 0 < now-self.previous <= MAX_SAMPLE_GAP)
+        current = self._minute_index(now)
         if continuous:
             begin = self.previous
-            self.spans.append((begin, now))
-            while begin < now:
-                index = int((begin-self.start)//60)
-                end = min(now, self.start+(index+1)*60)
-                bucket = self.buckets.setdefault(index, [0, 0.0])
-                bucket[1] += end-begin
-                begin = end
-        if continuous and blinked:
-            self.events.append(now)
-            index = int((now-self.start)//60)
-            self.buckets.setdefault(index, [0, 0.0])[0] += 1
+            # Keep one interval per tracking run, not one per video frame.
+            if self.spans and self.spans[-1][1] == begin:
+                self.spans[-1] = (self.spans[-1][0], now)
+            else:
+                self.spans.append((begin, now))
+            # A valid sample gap is at most one second, so it crosses at most
+            # one minute boundary. Avoid a floating-point progress loop.
+            previous_bucket = self.next_minute
+            if previous_bucket != current:
+                edge = self.start + current * WINDOW_SECONDS
+                self.buckets.setdefault(previous_bucket, [0, 0.0])[1] += edge - begin
+                begin = edge
+            if begin < now:
+                self.buckets.setdefault(current, [0, 0.0])[1] += now - begin
+            if blinked:
+                self.events.append(now)
+                self.buckets.setdefault(current, [0, 0.0])[0] += 1
         completed = []
-        current = int((now-self.start)//60)
         while self.next_minute < current:
             count, exposure = self.buckets.pop(self.next_minute, [0, 0.0])
             completed.append(Minute(self.next_minute, count, min(60., exposure)))

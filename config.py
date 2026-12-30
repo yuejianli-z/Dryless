@@ -3,11 +3,13 @@
 import json
 import os
 import shutil
+from version import PREVIEW
 
 # A separate profile lets the original and redesign coexist. Explicit test
 # profiles never import personal history. Seed the normal redesign only once.
-DATA_DIR = os.environ.get("DRYLESS_DATA_DIR", os.path.join(os.path.expanduser("~"), ".dryless-redesign"))
-if not os.environ.get("DRYLESS_DATA_DIR"):
+_PROFILE = ".dryless-preview" if PREVIEW else ".dryless-redesign"
+DATA_DIR = os.environ.get("DRYLESS_DATA_DIR") or os.path.join(os.path.expanduser("~"), _PROFILE)
+if not PREVIEW and not os.environ.get("DRYLESS_DATA_DIR"):
     marker = os.path.join(DATA_DIR, ".legacy-imported")
     if not os.path.exists(marker):
         try:
@@ -32,6 +34,10 @@ CAMERA_HEIGHT = 480
 PROCESS_EVERY_N_FRAMES = 2
 
 BLINK_RATIO_THRESHOLD = 0.60
+MIN_CLOSED_MS = 0
+MIN_CLOSED_FRAMES = 0
+# New profiles start in warm gray. Saved preferences take precedence.
+THEME_MODE = "dark"
 
 NO_BLINK_ALERT_SEC = 8
 ALERT_INTERVAL_SEC = 5
@@ -49,6 +55,9 @@ _PERSIST_KEYS = {
     "NO_BLINK_ALERT_SEC": int,
     "ALERT_INTERVAL_SEC": int,
     "BLINK_RATIO_THRESHOLD": float,
+    "MIN_CLOSED_MS": int,
+    "MIN_CLOSED_FRAMES": int,
+    "THEME_MODE": str,
     "PROCESS_EVERY_N_FRAMES": int,
     "CAMERA_INDEX": int,
     "CAMERA_WIDTH": int,
@@ -70,6 +79,10 @@ def load_config():
     try:
         with open(_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        # Start the warm trial once, then honor the user's appearance across restarts.
+        # This migration only applies to the shared trial profile, never production.
+        if PREVIEW and "THEME_MODE" in data and not data.get("WARM_APPEARANCE_READY"):
+            data["THEME_MODE"] = "dark"
         module = sys.modules[__name__]
         for key, cast in _PERSIST_KEYS.items():
             if key in data:
@@ -86,12 +99,21 @@ def save_config():
         os.makedirs(os.path.dirname(_CONFIG_FILE), exist_ok=True)
         module = sys.modules[__name__]
         data = {key: getattr(module, key) for key in _PERSIST_KEYS}
-        with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
+        if PREVIEW:
+            data["WARM_APPEARANCE_READY"] = True
+        pending = _CONFIG_FILE + f".{os.getpid()}.tmp"
+        with open(pending, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
+        os.replace(pending, _CONFIG_FILE)
     except Exception as e:
         print(f"[config] Failed to save config: {e}")
 
 
 load_config()
+MIN_CLOSED_FRAMES = max(0, min(10, MIN_CLOSED_FRAMES))
+MIN_CLOSED_MS = 0 if MIN_CLOSED_FRAMES else max(0, min(300, MIN_CLOSED_MS))
+PROCESS_EVERY_N_FRAMES = max(1, min(5, PROCESS_EVERY_N_FRAMES))
+if THEME_MODE not in ("system", "light", "dark"):
+    THEME_MODE = "light"
 if SOUND_THEME not in ("polite", "sharp", "original", "blip"):
     SOUND_THEME = "blip"

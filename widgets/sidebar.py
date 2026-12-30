@@ -9,6 +9,7 @@ from .toggle import Toggle
 from .matte_surface import MatteSurface
 from .soft_icon import icon, SoftIcon
 from .status_light import StatusLight, state_color
+from .star_prompt import StarPrompt
 from i18n import t
 from project_links import open_project
 
@@ -50,6 +51,7 @@ class _NavButton(QPushButton):
     def __init__(self, name, label, parent=None):
         super().__init__(parent)
         self.setFont(T.ui_font(T.TYPE_NAV, 500))
+        self._has_update = False
         self._name = name
         self._active = False
         self._label = label
@@ -59,6 +61,19 @@ class _NavButton(QPushButton):
         self.setIconSize(QSize(28, 28))
         self._refresh()
 
+    def setUpdateAvailable(self, available):
+        self._has_update = bool(available)
+        self._refresh()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._has_update:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(T.BRAND))
+            painter.drawEllipse(QRectF(self.width() - 22, self.height()/2 - 3.5, 7, 7))
+
     def setActive(self, active: bool):
         self._active = active
         self.setChecked(active)
@@ -67,8 +82,13 @@ class _NavButton(QPushButton):
     def _refresh(self):
         self.setIcon(icon({'monitor':'eye','stats':'chart','settings':'settings'}[self._name],28,tile=True))
         self.setText(f"  {self._label}")
-        bg = T.S_ACTIVE if self._active else "transparent"
-        text = T.S_TEXT if self._active else T.S_TEXT_DIM
+        if self._has_update:
+            from config import LANGUAGE
+            self.setAccessibleName(self._label + ("，有新版本" if LANGUAGE == "zh" else ", update available"))
+        else:
+            self.setAccessibleName(self._label)
+        bg = T.NAV_CURRENT if self._active else "transparent"
+        text = T.BRAND if self._active else T.S_TEXT_DIM
         weight = 600 if self._active else 500
         self.setStyleSheet(
             f"QPushButton{{"
@@ -77,7 +97,8 @@ class _NavButton(QPushButton):
             f"  text-align:left; padding-left:10px;"
             f"  color:{text}; font-size:{T.TYPE_NAV}px; font-weight:{weight};"
             f"}}"
-            f"QPushButton:hover{{background:{T.S_HOVER};}}"
+            f"QPushButton:hover{{background:{T.NAV_CURRENT if self._active else T.S_HOVER};}}"
+            f"QPushButton:pressed{{background:{T.S_ACTIVE};}}"
         )
 
 
@@ -95,7 +116,7 @@ class Sidebar(QWidget):
         self.setFixedWidth(198)
         self.setObjectName("Sidebar")
         self.setStyleSheet(
-            f"QWidget#Sidebar{{background:{T.S_BG}; border-right:1px solid {T.S_BORDER};}}"
+            f"QWidget#Sidebar{{background:{T.S_BG};border:none;}}"
         )
 
         root = QVBoxLayout(self)
@@ -110,18 +131,18 @@ class Sidebar(QWidget):
             f"border-bottom:none;}}"
         )
         idt_lay = QVBoxLayout(idt)
-        idt.setFixedHeight(96)
-        idt_lay.setContentsMargins(20, 12, 14, 12)
-        idt_lay.setSpacing(7)
+        idt.setFixedHeight(108)
+        idt_lay.setContentsMargins(20, 9, 14, 25)
+        idt_lay.setSpacing(3)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-        logo = SoftIcon("brand_eye", size=28, glyph_size=18)
+        row.setSpacing(8)
+        logo = SoftIcon("brand_eye", size=28, glyph_size=23)
         row.addWidget(logo)
         self._title_lbl = QLabel(t("app_name"))
         f = QFont("Georgia")
-        f.setPixelSize(28)
+        f.setPixelSize(29)
         f.setItalic(True)
         f.setWeight(QFont.Weight.DemiBold)
         f.setKerning(True)
@@ -148,7 +169,7 @@ class Sidebar(QWidget):
         nav.setStyleSheet(f"QWidget#SidebarNav{{background:transparent;}}")
         nav_lay = QVBoxLayout(nav)
         nav_lay.setContentsMargins(12, 0, 12, 12)
-        nav_lay.setSpacing(4)
+        nav_lay.setSpacing(5)
 
         self._menu_lbl = QLabel(t("main_menu"))
         self._menu_lbl.setStyleSheet(
@@ -185,7 +206,7 @@ class Sidebar(QWidget):
         )
         bot_lay = QVBoxLayout(bot)
         bot_lay.setContentsMargins(14, 12, 14, 14)
-        bot_lay.setSpacing(4)
+        bot_lay.setSpacing(8)
 
         self._status_tile = QFrame()
         self._status_tile.setObjectName("SidebarStatusTile")
@@ -211,7 +232,8 @@ class Sidebar(QWidget):
         bot_lay.addWidget(self._status_tile)
 
         self._project_button = QPushButton("Star on GitHub")
-        self._project_button.setFont(T.ui_font(13))
+        self._star_prompt = None
+        self._project_button.setFont(T.ui_font(13, 600))
         self._project_button.setFixedHeight(36)
         self._project_button.setIcon(icon("github", 18))
         self._project_button.setIconSize(QSize(18, 18))
@@ -219,11 +241,10 @@ class Sidebar(QWidget):
         self._project_button.setAccessibleName("Star on GitHub")
         self._project_button.setAccessibleDescription("Open the Dryless project in your browser")
         self._project_button.setStyleSheet(
-            f"QPushButton{{color:{T.S_TEXT};background:{T.C_CARD};border:none;outline:none;"
-            "border-radius:8px;padding:0 6px;text-align:center;}"
-            f"QPushButton:hover{{background:{T.S_HOVER};border:none;}}"
-            f"QPushButton:focus{{background:{T.BRAND_SOFT};border:none;outline:none;}}"
-            f"QPushButton:pressed{{background:{T.S_ACTIVE};border:none;}}")
+            f"QPushButton{{color:{T.BRAND};background:{T.C_CARD};border:none;outline:none;"
+            "border-radius:10px;padding:0 6px;text-align:center;}"
+            f"QPushButton:hover,QPushButton:focus{{background:{T.BRAND_SOFT};color:{T.BRAND_HOVER};}}"
+            f"QPushButton:pressed{{background:{T.S_ACTIVE};}}")
         self._project_button.clicked.connect(lambda: self._open_project())
         bot_lay.addWidget(self._project_button)
 
@@ -246,7 +267,12 @@ class Sidebar(QWidget):
         self.setStatus("waiting", t("status_waiting"))
 
     # ── API ───────────────────────────────────────────────
+    def bindStarPrompt(self, stats, monitor):
+        self._star_prompt = StarPrompt(self, stats, monitor)
+
     def _open_project(self):
+        if self._star_prompt:
+            self._star_prompt.dismiss()
         if open_project():
             self._project_button.setText("Star on GitHub")
         else:
@@ -254,6 +280,8 @@ class Sidebar(QWidget):
             self._project_button.setText("重试打开 GitHub" if LANGUAGE == "zh" else "Retry GitHub")
 
     def setActive(self, name: str):
+        if self._star_prompt and name != "stats":
+            self._star_prompt.cancel()
         for k, b in self._buttons.items():
             b.setActive(k == name)
 
@@ -262,7 +290,11 @@ class Sidebar(QWidget):
         self.navChanged.emit(name)
 
     def setStatus(self, key: str, label: str):
+        if getattr(self, '_status_key', None) == key and self._face_label.text() == label:
+            return
         self._status_key, self._status_label = key, label
+        if self._star_prompt:
+            self._star_prompt.statusChanged()
         self._face_dot.setState(key)
         self._face_label.setText(label)
         self._face_label.setAccessibleDescription(label)
@@ -285,6 +317,8 @@ class Sidebar(QWidget):
         self._title_lbl.setText(t("app_name"))
         self._subtitle_lbl.setText(t("subtitle"))
         self._menu_lbl.setText(t("main_menu"))
+        if self._star_prompt:
+            self._star_prompt.retranslate()
         for name, label_key in self.NAV:
             self._buttons[name]._label = t(label_key)
             self._buttons[name]._refresh()

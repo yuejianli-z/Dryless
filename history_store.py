@@ -1,133 +1,258 @@
-"""
-Blink history persistence and aggregation helpers.
-
-Storage format (`blink_data.json`):
-{
-  "days": {
-    "2024-06-01": [{"minute": 0, "blinks": 12, "time": "09:00"}, ...],
-    ...
-  }
-}
-
-Public API:
-  append_minute(blinks, minute, time_str)
-  load_daily_stats(n=30)
-  today_minutes()
-"""
-
+"""Incremental, local minute history. Old JSON is only read, never rewritten."""
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import csv
+from datetime import date, datetime
+import hashlib
 import json
 import os
-from datetime import date, timedelta
+from pathlib import Path
+import sqlite3
+import tempfile
+import threading
+from uuid import uuid4
 
 import config
+from live_metrics import MIN_VALID_SECONDS
+from stats_data import normalize_history
 
-_DATA_FILE = os.path.join(config.DATA_DIR, "blink_data.json")
+_LOCK = threading.Lock()
+_executor = None
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS minutes (
+    day TEXT NOT NULL,
+    clock TEXT NOT NULL,
+    bucket_start TEXT,
+    session TEXT,
+    minute,
+    blinks INTEGER CHECK(blinks >= 0),
+    valid_seconds REAL CHECK(valid_seconds BETWEEN 0 AND 60),
+    legacy_index INTEGER,
+    UNIQUE(session, minute)
+);
+CREATE INDEX IF NOT EXISTS by_day ON minutes(day, clock, blinks, valid_seconds);
+CREATE TABLE IF NOT EXISTS migration (id INTEGER PRIMARY KEY CHECK(id=1), skipped INTEGER);
+PRAGMA user_version=1;
+"""
+_INSERT = """INSERT INTO minutes(day, clock, bucket_start, session, minute, blinks, valid_seconds, legacy_index)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?)"""
 
-_HEALTHY_MIN = 15.0
-_HEALTHY_MAX = 20.0
 
-
-def _load_raw() -> dict:
-    if not os.path.exists(_DATA_FILE):
-        return {"days": {}}
+def _import_legacy(db, source):
+    """Original file + immutable backup, then one verified import transaction."""
+    if not source.exists() or db.execute("SELECT 1 FROM migration").fetchone():
+        return
+    raw = source.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    backup = source.with_name(f"blink_data.{digest[:16]}.json.bak")
     try:
-        with open(_DATA_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if "days" not in data:
-            # 兼容旧格式（backend.py 写的单日格式）
-            if "date" in data and "history" in data:
-                return {"days": {data["date"]: data["history"]}}
-            return {"days": {}}
-        return data
-    except Exception as e:
-        print(f"[history_store] Failed to read history: {e}")
-        return {"days": {}}
+        with backup.open("xb") as output:
+            output.write(raw)
+    except FileExistsError:
+        pass
+    if backup.read_bytes() != raw:
+        raise OSError("History backup verification failed")
+    days, skipped = normalize_history(json.loads(raw.decode("utf-8-sig")))
+    del raw
+    count = sum(map(len, days.values()))
+    total = sum(row["blinks"] or 0 for rows in days.values() for row in rows)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM migration").fetchone():
+            return
+        db.executemany(_INSERT, (
+            (day.isoformat(), row["time"], None, None, row["minute"], row["blinks"],
+             row.get("valid_seconds"), row["record_index"])
+            for day, rows in days.items() for row in rows))
+        actual = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(blinks), 0) FROM minutes WHERE session IS NULL"
+        ).fetchone()
+        if actual != (count, total):
+            raise ValueError("Legacy totals did not match")
+        db.execute("INSERT INTO migration VALUES(1, ?)", (skipped,))
 
 
-def _save_raw(raw: dict):
+@contextmanager
+def _connect(*, read_only=False):
+    directory = Path(config.DATA_DIR)
+    database = directory / "blink_data.sqlite3"
+    if read_only:
+        # The screen already loaded a summary. Never initialize or migrate
+        # a database on the separate CSV reader.
+        db = sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=5)
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(database, timeout=5)
     try:
-        os.makedirs(os.path.dirname(_DATA_FILE), exist_ok=True)
-        with open(_DATA_FILE, "w", encoding="utf-8") as f:
-            json.dump(raw, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[history_store] Failed to write history: {e}")
-
-
-def append_minute(blinks: int, minute: int, time_str: str):
-    """追加一条分钟记录到今日数据并持久化。"""
-    raw = _load_raw()
-    today = date.today().isoformat()
-    day_list = raw["days"].setdefault(today, [])
-    day_list.append({"minute": minute, "blinks": blinks, "time": time_str})
-    _save_raw(raw)
-
-
-def today_minutes() -> list:
-    """返回今日原始分钟列表。"""
-    raw = _load_raw()
-    return raw["days"].get(date.today().isoformat(), [])
-
-
-def _day_stats(records: list, d: date) -> dict | None:
-    """把一天的分钟记录聚合成统计字典，无数据返回 None。"""
-    if not records:
-        return None
-    rates = []
-    for r in records:
-        mins = r.get("blinks", 0)
-        if mins > 0:
-            rates.append(float(mins))
-    if not rates:
-        return None
-    avg = sum(rates) / len(rates)
-    mn = min(rates)
-    mx = max(rates)
-    total = sum(int(r.get("blinks", 0)) for r in records)
-    health = int(max(0, min(100, (1 - abs(avg - (_HEALTHY_MIN + _HEALTHY_MAX) / 2) / 8) * 100)))
-    return {
-        "date": d, "avg": avg, "min": mn, "max": mx,
-        "total": total, "health": health,
-        "_minutes": rates,   # 供堆叠面积图精确拆层
-    }
-
-
-def today_hourly() -> list[tuple[str, float]]:
-    """
-    返回今日各整点小时的眨眼频率均值，格式 [(hour_label, avg_rate), ...]。
-    只返回有数据的小时，空小时跳过。
-    """
-    records = today_minutes()
-    buckets: dict[int, list[float]] = {}
-    for r in records:
-        t = r.get("time", "")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0 and not read_only:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(_SCHEMA)
+        elif version != 1:
+            raise ValueError("Unknown history schema")
+        if read_only:
+            yield db, False
+            return
+        db.execute("PRAGMA synchronous=FULL")
+        import_error = False
         try:
-            hour = int(t.split(":")[0])
-        except (ValueError, IndexError):
-            continue
-        rate = float(r.get("blinks", 0))
-        if 0 <= hour <= 23 and rate >= 0:
-            buckets.setdefault(hour, []).append(rate)
-    result = []
-    for hour in sorted(buckets):
-        rates = buckets[hour]
-        avg = sum(rates) / len(rates)
-        result.append((str(hour), avg))
-    return result
+            _import_legacy(db, directory / "blink_data.json")
+        except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error):
+            # Keep new observations usable even if the old JSON is corrupt.
+            # No migration marker is written on failure, allowing a repair.
+            import_error = True
+        yield db, import_error
+    finally:
+        db.close()
 
 
-def load_daily_stats(n: int = 30) -> list:
-    """
-    返回最近 n 天有数据的统计列表，最新一天在末尾。
-    只返回有实际数据的天，不补假数据。
-    """
-    raw = _load_raw()
-    today = date.today()
-    result = []
-    for i in range(n - 1, -1, -1):
-        d = today - timedelta(days=i)
-        key = d.isoformat()
-        records = raw["days"].get(key, [])
-        stats = _day_stats(records, d)
-        if stats:
-            result.append(stats)
-    return result
+def _write(blinks, minute, bucket_start, valid_seconds, session_id):
+    if type(blinks) is not int or blinks < 0 or type(minute) is not int or minute < 0:
+        raise ValueError("Invalid minute")
+    if type(valid_seconds) not in (float, int) or not 0 <= valid_seconds <= 60:
+        raise ValueError("Invalid tracking time")
+    if not isinstance(bucket_start, datetime):
+        raise ValueError("Expected local bucket start")
+    with _connect() as (db, _), db:
+        db.execute(_INSERT + " ON CONFLICT(session, minute) DO NOTHING", (
+            bucket_start.date().isoformat(), bucket_start.strftime("%H:%M"),
+            bucket_start.isoformat(), session_id or uuid4().hex, minute,
+            blinks if valid_seconds >= MIN_VALID_SECONDS else None, valid_seconds, None))
+
+
+def _save(args, on_commit, on_error):
+    try:
+        _write(*args)
+    except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error) as exc:
+        if on_error:
+            on_error(str(exc))
+        else:
+            raise
+    else:
+        if on_commit:
+            on_commit()
+
+
+def _submit(fn, *args):
+    global _executor
+    with _LOCK:
+        if _executor is None:
+            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="DrylessHistory")
+        return _executor.submit(fn, *args)
+
+
+def append_minute_async(blinks, minute, bucket_start, valid_seconds, on_commit=None,
+                        on_error=None, *, session_id=None):
+    """Never access disk on the camera thread. Callbacks run on the single writer."""
+    return _submit(_save, (blinks, minute, bucket_start, valid_seconds, session_id),
+                   on_commit, on_error)
+
+
+def summary_async(start, end, all_days):
+    """Queue reads with writes, keeping first-use migration off the GUI thread."""
+    return _submit(read_summary, start, end, all_days)
+
+
+def shutdown():
+    """Called after capture stops. A subsequent camera session starts a fresh writer."""
+    global _executor
+    with _LOCK:
+        executor, _executor = _executor, None
+    if executor:
+        executor.shutdown(wait=True)
+
+
+def read_summary(start, end, all_days=False):
+    """Compact summaries only. Single-day selection retains hour-level detail."""
+    days = {}
+    with _connect() as (db, import_error):
+        first = db.execute("SELECT MIN(day) FROM minutes").fetchone()[0]
+        earliest = date.fromisoformat(first) if first else None
+        migration = db.execute("SELECT skipped FROM migration").fetchone()
+        if all_days and earliest and earliest <= end:
+            start = earliest
+        # Legacy rows have UNKNOWN valid_seconds and keep their old reporting unit
+        # of one saved minute. No invented exposure is persisted or exported.
+        hour = ("CASE WHEN clock GLOB '[01][0-9]:[0-5][0-9]' OR clock GLOB '2[0-3]:[0-5][0-9]'"
+                " THEN substr(clock,1,2)||':00' ELSE '' END" if start == end else "''")
+        sql = f"""
+            SELECT day, {hour} AS hh, SUM(blinks),
+                   SUM(CASE WHEN blinks IS NULL THEN 0 ELSE COALESCE(valid_seconds,60) END),
+                   COUNT(*), COUNT(*)-COUNT(blinks), COUNT(*)-COUNT(valid_seconds)
+            FROM minutes WHERE day BETWEEN ? AND ?
+            GROUP BY {'day, hh' if start == end else 'day'} ORDER BY day
+        """
+        for day, clock, blinks, seconds, count, missing, legacy in db.execute(
+                sql, (start.isoformat(), end.isoformat())):
+            days.setdefault(date.fromisoformat(day), []).append({
+                "time": clock, "blinks": blinks, "minutes": seconds / 60,
+                "records": count, "missing": missing, "legacy": legacy,
+            })
+        return days, earliest, migration[0] if migration else 0, import_error
+
+
+CSV_FIELDS = ("date", "record_index", "minute", "time", "blinks",
+              "valid_seconds", "missing_reason", "bucket_start")
+
+
+def _csv_cell(value):
+    # Metadata from an old JSON file must not be executed as spreadsheet formulas.
+    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def export_rows(start, end, *, read_only=False):
+    """Yield raw minutes for just the requested date range, including explicit gaps."""
+    current = None
+    with _connect(read_only=read_only) as (db, _):
+        for day, legacy_index, minute, clock, blinks, seconds, stamp in db.execute(
+            """SELECT day,legacy_index,minute,clock,blinks,valid_seconds,bucket_start
+               FROM minutes WHERE day BETWEEN ? AND ? ORDER BY day,rowid""",
+            (start.isoformat(), end.isoformat())):
+            if day != current:
+                current, index = day, 0
+            index = legacy_index or index + 1
+            reason = "insufficient_tracking" if blinks is None else ""
+            yield (day, index, _csv_cell(minute), _csv_cell(clock), blinks, seconds, reason, stamp)
+
+
+def _export_csv(start, end, target, cancelled):
+    """Stream one WAL snapshot to a sibling file and publish only a complete CSV."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8-sig", newline="", dir=Path(target).parent,
+                prefix=".dryless-export-", suffix=".tmp", delete=False) as output:
+            temporary = output.name
+            writer = csv.writer(output)
+            writer.writerow(CSV_FIELDS)
+            count = 0
+            with closing(export_rows(start, end, read_only=True)) as rows:
+                for row in rows:
+                    if cancelled.is_set():
+                        raise CancelledError()
+                    writer.writerow(row)
+                    count += 1
+        if cancelled.is_set():
+            raise CancelledError()
+        os.replace(temporary, target)
+        temporary = None
+        return count
+    finally:
+        if temporary is not None:
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+
+
+def export_csv_async(start, end, target, cancelled):
+    """Keep slow file I/O independent of camera writes and summary requests."""
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="DrylessExport")
+    try:
+        return executor.submit(_export_csv, start, end, target, cancelled)
+    finally:
+        # One job per worker. It retires as soon as the file has been closed,
+        # regardless of camera stops (shutdown) or the lifetime of the page.
+        executor.shutdown(wait=False)

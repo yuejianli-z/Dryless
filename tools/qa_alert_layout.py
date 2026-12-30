@@ -49,7 +49,10 @@ try:
     check('active card translates immediately',w.alert_strip._btn.text()=='收起')
     check('translation does not change geometry',geometry()==before)
 finally:
-    w.requestQuit();app.processEvents();profile.cleanup()
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    w.requestQuit();w.deleteLater()
+    QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+    app.processEvents();profile.cleanup()
 out=ROOT/'qa-output/alert-layout';out.mkdir(parents=True,exist_ok=True)
 (out/'report.json').write_text(json.dumps({'checks':checks,'hardware_used':False},indent=2),encoding='utf-8')
 failed=[x for x in checks if not x['pass']]

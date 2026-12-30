@@ -62,7 +62,9 @@ class StyledMenu(QMenu):
         text_width = max((self.fontMetrics().horizontalAdvance(action.text()) +
                           (24 if not action.icon().isNull() else 0)
                           for action in self.actions() if not action.isSeparator()), default=0)
-        return QSize(max(160, hint.width(), text_width+54), hint.height())
+        centered = self.parentWidget() and self.parentWidget().property('centerMenuText')
+        padding = 80 if centered else 60
+        return QSize(max(160, hint.width(), text_width + padding), hint.height())
 
     def popup_below(self, anchor):
         self.setMinimumWidth(max(anchor.width(), self.minimumWidth()))

@@ -69,23 +69,42 @@ for i in range(3):
     check(f'Blip {i} approved bytes',hashlib.sha256(alert.sound_file(i,'blip').read_bytes()).hexdigest()==resource_hashes[f'sounds/blip/alert{i}.wav'])
 check('stage clamps to third',alert.sound_file(99).name=='alert2.wav')
 check('original logo unchanged',hashlib.sha256((ROOT/'icon.ico').read_bytes()).hexdigest().upper()=='20D830EF12FCF7B9B346EB820B8ED6001F075A6C59B4BCF3632E885F1076646C')
-check('detector unchanged',hashlib.sha256((ROOT/'blink_detector.py').read_bytes().replace(b'\r\n', b'\n')).hexdigest()=='1e551f4334095ee4edef9c6761ff44894e142170479e016289cc6fad967c0e0f')
+# Replay issue #3 through the actual blink and reminder state machines.
+from blink_motion import BlinkMotion
+for label, dip, expected in (
+    ('left gaze', (.09, .144), 8), ('right gaze', (.144, .09), 8),
+    ('shallow', (.15, .15), 0), ('wink', (.09, .30), 0),
+):
+    motion = BlinkMotion()
+    trial = ui.DetectorWorker()
+    events = []
+    trial.alertTriggered.connect(events.append)
+    count = 0
+    for i in range(15 * 25):
+        now = i / 15
+        eyes = dip if i and i % 45 == 0 else (.30, .30)
+        blink = motion.sample(now, eyes, threshold=.40, min_ms=0)
+        if blink:
+            count += 1
+        trial._update_reminders(True, blink, now, motion.valid, motion.open)
+    check(f'issue 3 {label} count', count == expected)
+    check(f'issue 3 {label} reminders', events == ([] if expected else [0, 1, 2, 2]))
 
 # Drive the actual worker's arbitration with simulated camera time, not the camera.
 worker=ui.DetectorWorker();worker._alert=Mock();worker._alert.enabled=True
 levels=[];worker.alertTriggered.connect(levels.append)
 for second in range(1201):
-    level,micro=worker._update_reminders(True, second%3==0, second%3, second)
+    level,micro=worker._update_reminders(True, second%3==0, second)
 check('worker triggers one fixed microbreak',micro['started'] and worker._alert.play_microbreak.call_count==1)
 worker._alert.check_and_alert.reset_mock();levels.clear()
-for second in range(1201,1230):worker._update_reminders(True,False,200,second)
+for second in range(1201,1230):worker._update_reminders(True,False,second)
 check('blink sounds and visual levels held during break',not worker._alert.check_and_alert.called and not levels)
-level,micro=worker._update_reminders(True,False,200,1230)
+level,micro=worker._update_reminders(True,False,1230)
 check('first resumed frame has no catch-up alert',level==-1 and worker._alert.check_and_alert.call_args.args==(0,))
-for second in range(1231,1238):worker._update_reminders(True,False,200,second)
-level,_=worker._update_reminders(True,False,200,1238)
+for tick in range(12301,12380):worker._update_reminders(True,False,tick/10)
+level,_=worker._update_reminders(True,False,1238)
 check('fresh first-stage wait after microbreak',level==0 and levels==[0])
-for second in range(1239,1260):worker._update_reminders(True,False,200,second)
+for tick in range(12381,12600):worker._update_reminders(True,False,tick/10)
 check('worker never emits fourth stage',max(levels)==2 and levels[-1]==2)
 
 short=HERE/'qa-short.wav'

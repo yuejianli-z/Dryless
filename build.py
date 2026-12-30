@@ -25,6 +25,7 @@ def main():
         revision = os.environ.get("GITHUB_SHA", "unversioned-source")
     # Prevent DLLs from unrelated installed software from entering the package.
     windows = Path(os.environ["SystemRoot"])
+    os.environ["PYINSTALLER_CONFIG_DIR"] = str(ROOT / "build" / VERSION / "cache")
     os.environ["PATH"] = os.pathsep.join(map(str, (
         Path(sys.prefix) / "Scripts", Path(sys.base_prefix),
         Path(sys.base_prefix) / "DLLs", windows / "System32", windows)))
@@ -32,31 +33,13 @@ def main():
     work = ROOT / "build" / VERSION
     out.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    data = [("face_landmarker.task", "."), ("icon.ico", "."), ("icon.png", "."),
-            ("assets/fonts", "assets/fonts"), ("assets/icons", "assets/icons"),
-            ("LICENSE", "."), ("THIRD_PARTY_NOTICES.md", "."),
-            ("release-assets.json", ".")]
-    for family in ("polite", "sharp", "original", "blip", "microbreak"):
-        data.append(("sounds/" + family, "sounds/" + family))
-    for name in ("BUILTIN-SOUNDS.md", "akx-LICENSE.md", "breaktimer-LICENSE.md",
-                 "workrave-COPYING", "workrave-LICENSES.md"):
-        data.append(("sounds/" + name, "sounds"))
+    spec = work / "Dryless.spec"
+    shutil.copyfile(ROOT / "tools" / "windows.spec.in", spec)
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
-            "--onefile", "--windowed", "--name", "Dryless",
-            "--distpath", str(out), "--workpath", str(work / "pyinstaller"),
-            "--specpath", str(work), "--icon", str(ROOT / "assets/icons/desktop-eye-sage.ico"),
-            "--collect-all", "mediapipe", "--copy-metadata", "mediapipe",
-            "--hidden-import", "cv2", "--hidden-import", "winsound",
-            "--hidden-import", "PyQt6.QtWidgets"]
-    for excluded in ("flask", "flask_socketio", "tkinter", "scipy", "pandas",
-                     "onnxruntime", "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets"):
-        args += ["--exclude-module", excluded]
-    for source, target in data:
-        if not (ROOT / source).exists():
-            raise FileNotFoundError(source)
-        args += ["--add-data", str(ROOT / source) + os.pathsep + target]
-    args.append(str(ROOT / "main.py"))
+            "--distpath", str(out), "--workpath", str(work / "pyinstaller"), str(spec)]
     subprocess.run(args, cwd=ROOT, check=True)
+    portable = out / "Dryless-portable"
+    (portable / "Dryless-loader.exe").rename(portable / "Dryless.exe")
     info = {"version": VERSION, "platform": platform.platform(), "python": sys.version,
             "revision": revision, "packages": {d.metadata["Name"]: d.version for d in metadata.distributions()}}
     (out / "build-info.json").write_text(json.dumps(info, indent=2), encoding="utf-8")

@@ -4,6 +4,7 @@ from PyQt6.QtCore import Qt, pyqtSignal, QRectF
 from PyQt6.QtGui import QColor, QPainter
 import theme as T
 import config
+from widgets.soft_icon import SoftIcon
 from widgets.status_light import StatusLight
 
 
@@ -38,12 +39,14 @@ class AlertStrip(QWidget):
         column.setSpacing(8)
         heading = QHBoxLayout()
         heading.setSpacing(5)
+        self._eye = SoftIcon("brand_eye", size=24, glyph_size=24, tile=False)
         self._dot = StatusLight(size=18)
         self._label = QLabel()
         self._label.setFont(T.ui_font(13, 600))
         self._label.setFixedHeight(24)
-        heading.addWidget(self._dot)
+        heading.addWidget(self._eye)
         heading.addWidget(self._label, 1)
+        heading.addWidget(self._dot)
         column.addLayout(heading)
         self._desc = QLabel()
         self._desc.setFont(T.ui_font(13))
@@ -68,14 +71,22 @@ class AlertStrip(QWidget):
         self.hide()
 
     def setState(self, level, secs):
+        appearance = (level, T.APPEARANCE, config.LANGUAGE)
+        if getattr(self, '_appearance', None) == appearance:
+            if level >= 0:
+                self._secs = max(0., float(secs))
+                self._secs_lbl.setText(f'{self._secs:.1f}s')
+            return
+        self._appearance = appearance
         self._level, self._secs = min(2, int(level)), max(0., float(secs))
         if level < 0:
             self.hide()
             return
         self.retranslate()
         self._dot.setState(f'alert_{self._level}')
-        ink = ['#8C6417', '#9C4C1E', '#A63E30'][self._level]
-        self._surface.fill = QColor(['#F8F0DC', '#F9ECDC', '#F8E6DF'][self._level])
+        ink = T.ALERT_LEVELS[self._level]['c']
+        fills = ['#35332D', '#39302C', '#3A2D2D'] if T.DARK else ['#F8F5E9', '#FBF1E9', '#FBEEEB']
+        self._surface.fill = QColor(fills[self._level])
         self._surface.update()
         for label in (self._label, self._secs_lbl):
             label.setStyleSheet(f'color:{ink};background:transparent;border:none;')

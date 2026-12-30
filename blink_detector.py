@@ -1,8 +1,7 @@
-"""Core blink detection logic for Dryless."""
-
-import os
-import shutil
-import tempfile
+"""MediaPipe video adapter for Dryless blink recognition."""
+from pathlib import Path
+import ctypes
+import math
 import time
 
 import cv2
@@ -12,146 +11,217 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
 import config
+from blink_motion import BlinkMotion
 
-_FACE_MODEL_CANDIDATES = [
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarker.task"),
-    os.path.join(os.getcwd(), "face_landmarker.task"),
-]
-
+_FACE_MODEL = str(Path(__file__).resolve().with_name("face_landmarker.task"))
 LEFT_EYE_IDX = [362, 385, 387, 263, 373, 380]
 RIGHT_EYE_IDX = [33, 160, 158, 133, 153, 144]
+_EYES = (*LEFT_EYE_IDX, *RIGHT_EYE_IDX)
+_EYE_COUNT = max(_EYES) + 1
 
 
-def _resolve_model() -> str | None:
-    """Resolve the face model path, copying it to temp if the path contains spaces."""
-    for path in _FACE_MODEL_CANDIDATES:
-        if os.path.exists(path):
-            if " " in path:
-                temp_model = os.path.join(tempfile.gettempdir(), "face_landmarker.task")
-                shutil.copy2(path, temp_model)
-                return temp_model
-            return path
-    return None
+def _sparse_adapter(task):
+    """Use only the pinned wheel's own result types and serial dispatcher."""
+    if getattr(mp, "__version__", "") != "0.10.33" or type(task) is not mp_vision.FaceLandmarker:
+        return None
+    try:
+        from mediapipe.tasks.python.vision import face_landmarker as api
+        return (api.FaceLandmarkerResultC, api.landmark_lib.NormalizedLandmark.from_ctypes,
+                api.FaceLandmarkerResult.from_ctypes, task._lib.MpFaceLandmarkerDetectForVideo,
+                task._lib.MpFaceLandmarkerCloseResult, task._handle)
+    except (AttributeError, ImportError):
+        return None
 
 
-_FACE_MODEL = _resolve_model()
+def _eye_points(result, convert):
+    """Convert only the 12 used landmarks before their native result is closed."""
+    if not result.face_landmarks_count:
+        return None
+    face = result.face_landmarks[0]
+    if face.landmarks_count < _EYE_COUNT:
+        return []
+    points = [None] * _EYE_COUNT
+    for index in _EYES:
+        points[index] = convert(face.landmarks[index])
+    return points
 
 
-def _eye_openness(landmarks, eye_idx):
-    points = [landmarks[i] for i in eye_idx]
-    top_y = (points[1].y + points[2].y) / 2
-    bottom_y = (points[4].y + points[5].y) / 2
-    eye_width = abs(points[3].x - points[0].x)
-    if eye_width < 1e-6:
-        return 0.0
-    return (bottom_y - top_y) / eye_width
+def _measure_eye(landmarks, indices, width, height):
+    if len(landmarks) <= max(indices):
+        return None
+    points = []
+    for i in indices:
+        p = landmarks[i]
+        if p is None or not (0 <= p.x <= 1 and 0 <= p.y <= 1):
+            return None
+        for score in (getattr(p, "presence", None), getattr(p, "visibility", None)):
+            if score is not None and not score >= .5:
+                return None
+        points.append((p.x * width, p.y * height))
+    # Measure perpendicular to the corner axis in pixels. This compensates
+    # for in-plane head tilt and for non-square video aspect ratios.
+    dx = points[3][0] - points[0][0]
+    dy = points[3][1] - points[0][1]
+    span = math.hypot(dx, dy)
+    if span < 8 or abs(dx) < .5 * span:
+        return None
+    def gap(upper, lower):
+        x, y = points[upper]
+        u, v = points[lower]
+        return (dx * (v - y) - dy * (u - x)) / (span * span)
+    first, second = gap(1, 5), gap(2, 4)
+    if min(first, second) < -.06 or abs(first - second) > .45:
+        return None
+    return max(0., (first + second) / 2), span, points
+
+
+def _roi(frame, rect):
+    x, y, w, h = rect
+    patch = cv2.resize(frame[y:y+h, x:x+w], (16, 8), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
 
 
 class BlinkDetector:
     def __init__(self):
-        if not _FACE_MODEL:
-            raise FileNotFoundError(
-                "Face model not found. Expected face_landmarker.task at:\n"
-                + "\n".join(f"  {path}" for path in _FACE_MODEL_CANDIDATES)
-            )
-
+        # The buffer avoids path-encoding issues without a shared temp file.
         options = mp_vision.FaceLandmarkerOptions(
-            base_options=mp_python.BaseOptions(model_asset_path=_FACE_MODEL),
-            running_mode=mp_vision.RunningMode.IMAGE,
+            base_options=mp_python.BaseOptions(model_asset_buffer=Path(_FACE_MODEL).read_bytes()),
+            running_mode=mp_vision.RunningMode.VIDEO,
             num_faces=1,
-            min_face_detection_confidence=0.3,
-            min_face_presence_confidence=0.3,
-            min_tracking_confidence=0.3,
+            min_face_detection_confidence=.3,
+            min_face_presence_confidence=.3,
+            min_tracking_confidence=.3,
             output_face_blendshapes=False,
         )
         self.landmarker = mp_vision.FaceLandmarker.create_from_options(options)
-
+        self._adapter = _sparse_adapter(self.landmarker)
+        self._last_ms = -1
+        self._motion = BlinkMotion()
+        self._rois = []
+        # detect_for_video is synchronous. Only the latest image size is kept,
+        # and OpenCV replaces the destination on a format or resolution change.
+        self._rgb = None
+        self._shape = None
         self.blink_count = 0
-        self.face_detected = False
-        self.last_blink_time = time.time()
-        self._was_open = True
-        self.current_openness = 0.0
+        self.face_detected = self.measurement_valid = self.calibrating = False
+        self.needs_fast_sample = False
+        self.last_blink_time = None
+        self.current_openness = 0.
         self._is_open = True
         self._ratio = None
-        self._buf = []
-        self._BUF_SIZE = 30
-        self._baseline = None
-        self._face_left_time: float | None = None
 
-    def process_frame(self, frame):
-        """Process one frame and return (frame, blinked, no_blink_sec, debug)."""
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        result = self.landmarker.detect(mp_img)
-
-        blinked = False
-        height, width = frame.shape[:2]
-
-        if result.face_landmarks:
-            self.face_detected = True
-            landmarks = result.face_landmarks[0]
-
-            self.current_openness = max(
-                _eye_openness(landmarks, LEFT_EYE_IDX),
-                _eye_openness(landmarks, RIGHT_EYE_IDX),
-            )
-            self._buf.append(self.current_openness)
-            if len(self._buf) > self._BUF_SIZE:
-                self._buf.pop(0)
-            if len(self._buf) >= 8:
-                self._baseline = float(np.percentile(self._buf, 80))
-
-            if self._baseline is not None:
-                self._ratio = self.current_openness / self._baseline
-                self._is_open = self._ratio >= config.BLINK_RATIO_THRESHOLD
+    def _detect(self, image):
+        if self._adapter:
+            result_type, convert, full_result, detect, close, handle = self._adapter
+            try:
+                result = result_type()
+                detect(handle, image._image_ptr, None, self._last_ms, ctypes.byref(result))
+            except (AttributeError, TypeError, ValueError, RuntimeError, ctypes.ArgumentError):
+                # A rejected call may have consumed its timestamp. Never reuse it.
+                self._adapter = None
+                self._last_ms += 1
             else:
-                self._ratio = None
-                self._is_open = True
+                try:
+                    return _eye_points(result, convert)
+                except Exception:
+                    # Reuse this inference with the stock converter. No second
+                    # inference or mutable global adapter, even on fallback.
+                    self._adapter = None
+                    faces = full_result(result).face_landmarks
+                    return faces[0] if faces else None
+                finally:
+                    close(ctypes.byref(result))
+        faces = self.landmarker.detect_for_video(image, self._last_ms).face_landmarks
+        return faces[0] if faces else None
 
-            if not self._was_open and self._is_open:
-                self.blink_count += 1
-                self.last_blink_time = time.time()
-                blinked = True
+    def should_sample(self, frame):
+        """Check for a short motion on a frame we would otherwise skip."""
+        if frame.shape != self._shape:
+            return True
+        for rect, before in self._rois:
+            diff = cv2.absdiff(_roi(frame, rect), before)
+            if cv2.mean(diff)[0] >= 10:
+                return True
+        return False
 
-            self._was_open = self._is_open
+    def tracking_lost(self, now):
+        """A failed read breaks closure evidence, unlike a deliberate stride."""
+        self._motion.sample(now, None, config.BLINK_RATIO_THRESHOLD,
+                            config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES)
+        self.face_detected = self.measurement_valid = self.calibrating = False
+        self.last_blink_time = self._ratio = None
+        self._is_open = False
+        self.needs_fast_sample = True
+        self._rois.clear()
 
-            if self._face_left_time is not None:
-                self.last_blink_time = time.time()
-                self._face_left_time = None
+    def process_frame(self, frame, *, now=None, draw=True):
+        """Process a captured BGR frame. All times are monotonic seconds."""
+        now = time.monotonic() if now is None else now
+        self._rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB, dst=self._rgb)
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=self._rgb)
+        self._last_ms = max(self._last_ms + 1, int(now * 1000))
+        marks = self._detect(mp_img)
+        self._shape = frame.shape
+        self._rois.clear()
+        self.face_detected = marks is not None
+        self.current_openness = 0.
+        height, width = frame.shape[:2]
+        eyes = None
+        if self.face_detected:
+            left = _measure_eye(marks, LEFT_EYE_IDX, width, height)
+            right = _measure_eye(marks, RIGHT_EYE_IDX, width, height)
+            if left and right and min(left[1], right[1]) >= .40 * max(left[1], right[1]):
+                eyes = left[0], right[0]
+                self.current_openness = sum(eyes) / 2
 
-            color = (74, 161, 78) if self._is_open else (179, 68, 68)
-            for eye_idx in [LEFT_EYE_IDX, RIGHT_EYE_IDX]:
-                points = np.array(
-                    [[int(landmarks[i].x * width), int(landmarks[i].y * height)] for i in eye_idx],
-                    dtype=np.int32,
-                )
-                cv2.polylines(frame, [points], True, color, 1, cv2.LINE_AA)
-        else:
-            self.face_detected = False
-            self._was_open = True
-            if self._face_left_time is None:
-                self._face_left_time = time.time()
+        blinked = self._motion.sample(now, eyes, config.BLINK_RATIO_THRESHOLD,
+                                      config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES)
+        if blinked:
+            self.blink_count += 1
+        if blinked or not self.measurement_valid or not self._motion.valid or self.last_blink_time is None:
+            self.last_blink_time = now
+        self.measurement_valid = self._motion.valid
+        self.calibrating = self._motion.calibrating
+        self.needs_fast_sample = self._motion.fast
+        self._is_open = self._motion.open
+        self._ratio = self._motion.ratio
+        if eyes and (self.measurement_valid or self.calibrating):
+            for _, span, points in (left, right):
+                if config.PROCESS_EVERY_N_FRAMES > 1 and not self.needs_fast_sample:
+                    cx = (points[0][0] + points[3][0]) * .5
+                    cy = (points[0][1] + points[3][1]) * .5
+                    x, y = max(0, int(cx - span * .55)), max(0, int(cy - span * .34))
+                    rect = (x, y, int(span * 1.1), int(span * .58))
+                    self._rois.append((rect, _roi(frame, rect)))
+                if draw:
+                    color = (74, 161, 78) if self._is_open else (179, 68, 68)
+                    cv2.polylines(frame, [np.array(points, dtype=np.int32)],
+                                  True, color, 1, cv2.LINE_AA)
 
-        no_blink_sec = time.time() - self.last_blink_time
-
+        baseline = self._motion.baselines
         debug = {
-            "openness": round(self.current_openness, 3),
-            "baseline": round(self._baseline, 3) if self._baseline else 0.0,
-            "ratio": round(self._ratio, 3) if self._ratio else None,
+            "openness": self.current_openness,
+            "baseline": sum(baseline) / 2 if baseline else None,
+            "ratio": self._ratio,
             "is_open": self._is_open,
+            "calibrating": self.calibrating,
         }
-        return frame, blinked, no_blink_sec, debug
+        return frame, blinked, max(0., now - self.last_blink_time), debug
 
     def get_stats(self, no_blink_sec):
         return {
             "face_detected": self.face_detected,
             "no_blink_sec": round(no_blink_sec, 1),
             "blink_count": self.blink_count,
-            "alerting": no_blink_sec >= config.NO_BLINK_ALERT_SEC,
+            "alerting": (self.measurement_valid and self._is_open
+                         and no_blink_sec >= config.NO_BLINK_ALERT_SEC),
         }
 
     def reset(self):
-        self.last_blink_time = time.time()
+        self.last_blink_time = None
 
     def release(self):
+        self._rois.clear()
+        self._rgb = None
+        self._adapter = None
         self.landmarker.close()

@@ -1,4 +1,4 @@
-# Dryless 0.2.0 shared behavior contract
+# Dryless 0.3.0 shared behavior targets
 
 This file defines the product behavior shared by the Windows and macOS apps.
 Each platform may use its native window, navigation, typography, and control
@@ -31,7 +31,10 @@ between the main window and the system menu.
 
 ## Blink measurement
 
-- One complete closed-to-open eye cycle counts as one blink.
+- A qualifying bilateral closure followed by reopening counts once. Automatic
+  detection, a minimum dwell time, and 1–10 consecutive closed samples are
+  alternatives. Failed frames interrupt the sample count. Never interpolate
+  additional samples or include the reopening sample.
 - Invalid eye detection and missing-face time do not count as valid observation.
 - The live rate is a rolling 60-second rate:
   `blinks in valid intervals × 60 / valid eye-detection seconds`.
@@ -42,6 +45,16 @@ between the main window and the system menu.
   already-averaged display values.
 
 ## Reminders and sounds
+
+- Count an open interval only between neighboring, valid, open-eye samples
+  at most 250 ms apart. Use monotonic time. Silence the blink cue on closure
+  or tracking loss. Preserve elapsed time and the escalation
+  stage across short gaps without adding the missing interval.
+- Reset on a confirmed blink, 800 ms of observed bilateral closure, 750 ms
+  without a valid eye observation, pause/resume or a microbreak boundary.
+  The first valid open sample starts a fresh interval after a reset.
+  Blink counts and the live rate use separate observations. A missing sample
+  alone never counts as a blink. The timing limits are application heuristics.
 
 - Blink reminders have exactly three stages: first, second, and stronger.
 - Defaults are 8 seconds before stage one and 5 seconds between later stages.
@@ -55,8 +68,8 @@ between the main window and the system menu.
 
 ## Monitor, statistics, and settings
 
-- Monitor shows current camera/detection state, rolling rate, time since the last
-  blink, microbreak progress, recent minute rhythm, and short eye-care tips.
+- Monitor shows current camera/detection state, rolling rate, observed open-eye
+  time, microbreak progress, recent minute rhythm, and short eye-care tips.
 - Stats provides date ranges, hour/day/week/month aggregation, total blinks,
   recorded minutes, recorded days, weighted average rate, and CSV export.
 - Settings controls reminder timing, the four sound themes, preview, resolution,
@@ -73,14 +86,16 @@ be verified on the corresponding operating system and hardware.
 
 ---
 
-# Dryless 0.2.0 双平台功能约定
+# Dryless 0.3.0 双平台功能目标
 
 Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统习惯的窗口、导航、
 字体和控件。两端共同遵循以下规则：摄像头画面只在本机内存中分析，不上传也不
 保存；本地只保留设置和按分钟记录的数值历史。
 
 - 隐藏预览、暂停提醒、静音和关闭摄像头是四个独立操作。
-- 一次完整的闭眼再睁眼计为一次眨眼；无效识别时间不进入频率分母。
+- 双眼闭合达到条件再睁开计一次。支持自动判断、最短时长或连续闭眼 1–10 个有效采样帧。丢帧中断连续闭眼帧数，无效识别时间不进入频率分母。
+- 提醒只累计相邻两次均有效睁眼且相隔不超过 250 毫秒的时间。闭眼或丢失追踪立即停止眨眼提示，短暂丢帧期间停表，恢复后不补时、不重复播放同一档。
+- 确认眨眼、持续闭眼 800 毫秒、连续 750 毫秒没有有效眼部读数、切换暂停或进入及退出微休息时，重新计时。恢复后从首个有效睁眼样本开始。缺帧不会自动补记眨眼。
 - 实时频率按最近 60 秒内“有效区间眨眼数 × 60 ÷ 有效眼部识别秒数”计算，
   有效识别不足 30 秒时不显示频率。
 - 固定分钟节律使用相同分母规则；真实零值与缺测严格区分。

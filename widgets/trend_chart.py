@@ -3,11 +3,11 @@ import math
 
 from PyQt6.QtWidgets import QWidget, QToolTip
 from PyQt6.QtCore import QEvent, Qt, QRectF, QPointF
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QPainterPath, QLinearGradient
+from PyQt6.QtGui import QPainter, QColor, QPen
 
 import theme as T
 import config
-from widgets.time_bubble_chart import _color
+from widgets.time_bubble_chart import _blend, _color, _scale
 
 
 class TrendChart(QWidget):
@@ -56,7 +56,7 @@ class TrendChart(QWidget):
         return self._data[-self.windowMinutes():]
 
     def _geometry(self):
-        plot = QRectF(8, 10, max(1, self.width()-16), min(38, max(18, self.height()-40)))
+        plot = QRectF(0, 8, max(1, self.width()), min(38, max(18, self.height()-38)))
         data = self._visible()
         window = self.windowMinutes()
         step = plot.width()/window
@@ -125,57 +125,85 @@ class TrendChart(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(T.ui_font(11))
-        plot, _, points = self._geometry()
+        plot, _, _ = self._geometry()
         data = self._visible()
         window = self.windowMinutes()
         offset = window-len(data)
         step = plot.width()/window
-        gap = 6 if window==15 else 4 if window==30 else 3
+        gap = 7 if window == 15 else 4 if window == 30 else 3
+        p.setFont(T.ui_font((14 if T.DARK else 13) if window == 15 else 11, 500))
+        card = QColor(T.C_CARD)
+        labels = [f'{v:.1f}'.rstrip('0').rstrip('.') if v is not None else '' for v in data]
+        # Use one rule for the whole row. A fractional rate must never look
+        # like a missing record just because its label is wider than an integer.
+        metrics = p.fontMetrics()
+        digits = max((metrics.horizontalAdvance(label) for label in labels), default=0)
+        show_values = window != 60 and digits <= step - gap - 4
+        amount = .27 if window == 15 else .36 if show_values else .53
+        if T.DARK:
+            amount = .20 if window == 15 else .23 if show_values else .53
         for slot in range(window):
             index = slot-offset
             value = data[index] if 0 <= index < len(data) else None
             rect = QRectF(plot.left()+slot*step+gap/2, plot.top(), max(1,step-gap), plot.height())
             selected = index == self._selected and value is not None
-            radius = min(7, rect.width()/3)
+            radius = min(8, rect.width()/3)
             if value is None:
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.setPen(QPen(QColor(T.C_BORDER), 1))
+                p.setPen(QPen(QColor(T.CONTROL_BORDER), 1))
             else:
-                # Same fixed frequency mapping as Stats; never a health score.
-                p.setBrush(_color(value,16))
+                # Narrow strips need more colour when there isn't space
+                # for digits. The 15-minute view keeps its ink on pale tints.
+                ink = _color(value, 16)
+                p.setBrush(_blend(card, ink, amount))
                 p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(rect, radius, radius)
             if selected:
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(T.BRAND), 1.5))
-                p.drawRoundedRect(rect.adjusted(-2,-2,2,2), radius+2, radius+2)
-            if value is not None and rect.width() >= 38:
-                text = f'{value:.1f}'.rstrip('0').rstrip('.')
-                # Preserve zero as a recorded value, distinct from an empty slot.
-                if not text: text='0'
-                p.setPen(QColor('#183126' if value>=20 else '#302415'))
-                p.drawText(rect,Qt.AlignmentFlag.AlignCenter,text)
-        p.setPen(QColor(T.C_TEXT3))
-        footer_y=plot.bottom()+10
+                p.drawRoundedRect(rect, radius, radius)
+            if value is not None and show_values:
+                # Let the number echo its frequency hue without lowering text
+                # contrast on the filled tile.
+                tint = .42 if T.DARK else .12 if window == 15 else 0.
+                p.setPen(_blend(T.C_TEXT, ink, tint))
+                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, labels[index])
+        p.setFont(T.ui_font(12))
+        p.setPen(QColor(T.C_TEXT2))
+        footer_y=plot.bottom()+8
         available=any(value is not None for value in data)
-        p.drawText(QRectF(plot.left(),footer_y,180,18),Qt.AlignmentFlag.AlignLeft,
-                   self._tr(f'前 {window-1} 分钟',f'{window-1} min earlier') if available else self._tr('每格 1 分钟','1 minute per tile'))
+        p.drawText(QRectF(plot.left()+3,footer_y,180,18),Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   self._tr(f'前 {window-1} 分钟',f'{window-1} min earlier') if available else '')
         selected = 0 <= self._selected < len(data) and data[self._selected] is not None
         ago = len(data)-1-self._selected
         when = self._tr('最新分钟', 'Latest minute') if ago == 0 else self._tr(f'前 {ago} 分钟', f'{ago} min ago')
-        detail = (when + f' · {data[self._selected]:.1f} /min') if selected else (
+        detail = (when + f' · {data[self._selected]:.1f}' + self._tr(' 次/分', ' /min')) if selected else (
             self._tr('最新完整分钟','Latest completed minute') if available else self._tr('等待第一分钟的有效记录','Waiting for the first valid minute'))
-        p.drawText(QRectF(plot.right()-240,footer_y,240,18),Qt.AlignmentFlag.AlignRight,detail)
+        p.drawText(QRectF(plot.right()-243,footer_y,240,18),Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,detail)
         if available:
             # Compact key avoids an axis while explaining both colour and gaps.
-            key_width=300
-            x=plot.center().x()-key_width/2
-            p.drawText(QRectF(x,footer_y,50,18),Qt.AlignmentFlag.AlignRight,self._tr('低频','Lower'))
-            gradient=QLinearGradient(x+59,0,x+113,0)
-            gradient.setColorAt(0,_color(10,16));gradient.setColorAt(.5,_color(16,16));gradient.setColorAt(1,_color(22,16))
-            p.setBrush(gradient);p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(QRectF(x+59,footer_y+5,54,6),3,3)
-            p.setPen(QColor(T.C_TEXT3))
-            p.drawText(QRectF(x+122,footer_y,178,18),Qt.AlignmentFlag.AlignLeft,
-                       self._tr('高频 · 空心为无记录','Higher · Outline: no record'))
+            low = self._tr('低频', 'Lower')
+            high = self._tr('高频', 'Higher')
+            missing = self._tr('无记录', 'No record')
+            fm = p.fontMetrics()
+            # One centered key with a real sample of the hollow minute cell.
+            low_w = fm.horizontalAdvance(low)
+            high_w = fm.horizontalAdvance(high)
+            blank_w = fm.horizontalAdvance(missing)
+            key_w = low_w + 10 + 72 + 10 + high_w + 20 + 14 + 6 + blank_w
+            x = plot.center().x() - key_w / 2 + low_w + 10
+            p.drawText(QRectF(x-60,footer_y,50,18),Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       low)
+            p.setBrush(_scale(x, x+72));p.setPen(Qt.PenStyle.NoPen)
+            p.drawRoundedRect(QRectF(x,footer_y+6,72,6),3,3)
+            p.setPen(QColor(T.C_TEXT2))
+            p.drawText(QRectF(x+82,footer_y,high_w+2,18),Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       high)
+            outline_x = x + 82 + high_w + 20
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(T.C_TEXT3), 1))
+            p.drawRoundedRect(QRectF(outline_x, footer_y+4, 14, 10), 3, 3)
+            p.setPen(QColor(T.C_TEXT2))
+            p.drawText(QRectF(outline_x+20, footer_y, blank_w+2, 18),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, missing)
+        p.end()

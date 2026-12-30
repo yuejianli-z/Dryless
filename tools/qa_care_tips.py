@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 profile=tempfile.TemporaryDirectory();os.environ['DRYLESS_DATA_DIR']=profile.name
 from PyQt6.QtWidgets import QApplication, QPushButton, QWidget, QLabel
 from PyQt6.QtGui import QEnterEvent, QFontMetrics
-from PyQt6.QtCore import Qt,QEvent,QPointF,QPoint,QRect
+from PyQt6.QtCore import Qt,QEvent,QPointF,QPoint,QRect,QCoreApplication
 from PyQt6.QtTest import QTest
 import ui,config
 from widgets.care_tips import TIPS
@@ -20,7 +20,8 @@ w=ui.DrylessApp(start_worker=False);w.show();w.activateWindow();w.resize(1100,70
 tips=w.monitor.tips
 try:
  check('no carousel action buttons',not tips.findChildren(QPushButton) and not hasattr(w.monitor,'_tip_next'))
- check('separate sibling module',tips.parentWidget() is w.monitor._state_section.parentWidget())
+ check('tips are below camera panel',tips.parentWidget() is w.monitor._camera_host.parentWidget().parentWidget()
+       and tips.y() > w.monitor._camera_host.parentWidget().geometry().bottom())
  check('global sound control',w.titlebar.isAncestorOf(w.monitor._sound_button))
  check('camera and sound equal size',w.titlebar._camera_btn.size()==w.monitor._sound_button.size())
  check('production carousel interval',tips._timer.interval()==20000)
@@ -74,6 +75,7 @@ try:
  w.monitor._sound_button.click();check('top mute persists',config.SOUND_ENABLED==w.monitor._sound_button.isChecked())
 except BaseException:report['error']=traceback.format_exc()
 finally:
- w.close();app.processEvents();out=ROOT/'qa-output/tips.json';out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+ w.close();w.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);app.processEvents()
+ out=ROOT/'qa-output/tips.json';out.parent.mkdir(exist_ok=True);out.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
  print(json.dumps({'checks':len(report['checks']),'failed':[c for c in report['checks'] if not c['pass']],'error':report.get('error')}))
 sys.exit(1 if report.get('error') else 0)

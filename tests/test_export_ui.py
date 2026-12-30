@@ -1,0 +1,173 @@
+"""Offscreen CSV interaction checks with synthetic minutes and no capture worker."""
+from concurrent.futures import CancelledError
+import csv
+from datetime import datetime, timedelta
+import os
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from PyQt6.QtCore import QCoreApplication, QEvent, QTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QFileDialog, QStackedWidget, QVBoxLayout, QWidget
+
+
+class ExportScreenTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as profile, patch.dict(
+                os.environ, DRYLESS_DATA_DIR=profile, QT_QPA_PLATFORM="offscreen"):
+            import ui
+            cls.ui = ui
+            cls.app = QApplication.instance() or QApplication([])
+            ui.load_bundled_fonts()
+            cls.app.setFont(ui.fnt(13))
+
+    def setUp(self):
+        profile = tempfile.TemporaryDirectory()
+        self.addCleanup(profile.cleanup)
+        self.root = Path(profile.name)
+        settings = patch.multiple(self.ui.config, DATA_DIR=profile.name, LANGUAGE="en",
+                                  _CONFIG_FILE=str(self.root / "config.json"))
+        settings.start()
+        self.addCleanup(settings.stop)
+        self.hs = self.ui.history_store
+        self.addCleanup(self.hs.shutdown)
+        stamp = datetime.now().replace(hour=12)
+        for index, day in enumerate((stamp - timedelta(days=40), stamp)):
+            self.hs.append_minute_async(10, index, day, 60).result(timeout=3)
+        self.window = QStackedWidget()
+        self.addCleanup(self.dispose)
+        self.window.resize(854, 650)
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.page = self.ui.StatsScreen()
+        layout.addWidget(self.page.page_header)
+        layout.addWidget(self.page)
+        self.window.addWidget(panel)
+        self.window.addWidget(QWidget())
+        self.window.show()
+        self.page.update_stats()
+        self.until(lambda: self.page._pending is None)
+        self.target = self.root / "minutes.csv"
+
+    def dispose(self):
+        if self.window is not None:
+            self.window.close()
+            self.window.deleteLater()
+            self.window = None
+            self.page = None
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            self.app.processEvents()
+
+    def until(self, condition):
+        for _ in range(300):
+            QTest.qWait(10)
+            if condition():
+                return
+        self.fail("Timed out waiting for the background operation")
+
+    def test_export_keeps_dialog_snapshot_while_refreshing_switching_and_translating(self):
+        page = self.page
+        start, end = page._start, page._end
+        paused, resume, ticked = threading.Event(), threading.Event(), threading.Event()
+        rows = self.hs.export_rows
+
+        def hold(*args, **kwargs):
+            paused.set()
+            if not resume.wait(5):
+                raise TimeoutError("CSV reader not released")
+            yield from rows(*args, **kwargs)
+
+        def choose(*args):
+            page._range_changed("all")  # A nested event while the dialog is open.
+            page._export_csv()
+            return str(self.target.with_suffix("")), ""
+
+        button = page._export_button
+        with patch.object(QFileDialog, "getSaveFileName", side_effect=choose) as dialog, \
+                patch.object(self.hs, "export_rows", hold):
+            try:
+                button.click()
+                self.assertTrue(paused.wait(2))
+                QTimer.singleShot(0, ticked.set)
+                self.until(lambda: ticked.is_set() and page._pending is None)
+                self.assertLess(page._start, start)
+                before = button.geometry(), page._chart.geometry()
+                self.ui.config.LANGUAGE = "zh"
+                page.retranslate()
+                self.assertEqual(button.text(), "导出中…")
+                self.assertFalse(button.isEnabled())
+                button.click()
+                page._export_csv()
+                dialog.assert_called_once()
+                self.window.setCurrentIndex(1)
+            finally:
+                resume.set()
+            self.until(lambda: not page._export_busy)
+        self.window.setCurrentIndex(0)
+        page.update_stats()
+        self.until(lambda: page._pending is None)
+        self.assertEqual(before, (button.geometry(), page._chart.geometry()))
+        self.assertTrue(button.isEnabled())
+        self.assertIn("已导出 1 条", page._status.text())
+        self.assertIn(str(start), page._status.text())
+        self.assertIn(str(end), page._status.text())
+        self.assertNotIn(str(self.root), page._status.accessibleDescription())
+        self.assertFalse(page._status.geometry().intersects(page._range_label.geometry()))
+        self.ui.config.LANGUAGE = "en"
+        page.retranslate()
+        self.assertIn("Exported 1", page._status.text())
+        with self.target.open(encoding="utf-8-sig", newline="") as stream:
+            self.assertEqual([row["date"] for row in csv.DictReader(stream)], [end.isoformat()])
+
+    def test_cancel_failure_and_retry(self):
+        page = self.page
+        self.target.write_bytes(b"original")
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")), \
+                patch.object(self.hs, "export_csv_async") as start:
+            page._export_button.click()
+            start.assert_not_called()
+        self.assertTrue(page._export_button.isEnabled())
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.target), "")):
+            with patch.object(self.hs.os, "replace", side_effect=PermissionError(str(self.target))):
+                page._export_button.click()
+                self.until(lambda: not page._export_busy)
+            self.assertIn("Export failed", page._status.text())
+            self.assertNotIn(str(self.root), page._status.accessibleDescription())
+            self.assertEqual(self.target.read_bytes(), b"original")
+            page._export_button.click()
+            self.until(lambda: not page._export_busy)
+            self.assertIn("Exported 1", page._status.text())
+
+    def test_dispose_cancels_incomplete_export_and_releases_file(self):
+        self.target.write_bytes(b"original")
+        paused, resume = threading.Event(), threading.Event()
+        jobs = []
+        submit = self.hs.export_csv_async
+
+        def capture(*args):
+            jobs.append(submit(*args))
+            return jobs[-1]
+
+        def hold(*args, **kwargs):
+            yield ("partial",)
+            paused.set()
+            if not resume.wait(5):
+                raise TimeoutError("CSV reader not released")
+
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.target), "")), \
+                patch.object(self.hs, "export_csv_async", capture), patch.object(self.hs, "export_rows", hold):
+            try:
+                self.page._export_button.click()
+                self.assertTrue(paused.wait(2))
+                self.dispose()
+            finally:
+                resume.set()
+            with self.assertRaises(CancelledError):
+                jobs[0].result(timeout=3)
+        self.assertEqual(self.target.read_bytes(), b"original")
+        self.assertFalse(list(self.root.glob(".dryless-export-*")))

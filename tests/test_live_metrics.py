@@ -3,6 +3,36 @@ from live_metrics import BlinkWindows, frequency
 
 
 class LiveMetricsTests(unittest.TestCase):
+    def test_non_integer_edge_does_not_stall_or_misplace_blink(self):
+        import math
+        for start in (4.0200000000000005, 19.1, 345672.24):
+            with self.subTest(start=start):
+                w = BlinkWindows(start)
+                edge = start + 60
+                w.sample(edge - .5, True, False)
+                self.assertFalse(w.sample(math.nextafter(edge, -math.inf), True, True)['completed'])
+                previous, = w.sample(edge, True, True)['completed']
+                self.assertEqual(previous.blinks, 1)
+                self.assertAlmostEqual(previous.valid_seconds, .5)
+                w.sample(edge + .25, True, False)
+                self.assertEqual(w.buckets, {1: [1, .25]})
+
+    def test_straddling_sample_preserves_fractional_exposure(self):
+        w = BlinkWindows(4.0200000000000005)
+        edge = w.start + 60
+        w.sample(edge - .25, True, False)
+        previous, = w.sample(edge + .5, True, True)['completed']
+        self.assertAlmostEqual(previous.valid_seconds, .25)
+        self.assertEqual(w.buckets, {1: [1, .5]})
+
+    def test_continuous_samples_merge_but_tracking_gaps_do_not(self):
+        w = BlinkWindows(0)
+        for i in range(3601):
+            result = w.sample(i / 60, not 900 <= i <= 1200, False)
+        self.assertEqual(len(w.spans), 2)
+        self.assertAlmostEqual(result['valid_seconds'], 60 - 302/60)
+        self.assertEqual(result['rate'], 0)
+
     def test_startup_missing_and_real_zero_are_distinct(self):
         w = BlinkWindows(0)
         for second in range(30):

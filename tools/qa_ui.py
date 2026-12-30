@@ -37,7 +37,7 @@ def shot(name,width=None,height=None):
  check(name+'-all-controls-inside',not outside,outside)
 window=None
 try:
- with patch.object(ui.cv2,'VideoCapture',side_effect=AssertionError('QA no camera')) as cam,patch.object(ui.DetectorWorker,'start',side_effect=AssertionError('QA no worker')) as worker:
+ with patch('cv2.VideoCapture',side_effect=AssertionError('QA no camera')) as cam,patch.object(ui.DetectorWorker,'start',side_effect=AssertionError('QA no worker')) as worker:
   window=ui.DrylessApp(start_worker=False);window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating,True);window.show();screen=window.monitor
   preview=QImage(640,480,QImage.Format.Format_RGB32);preview.fill(QColor('#373737'));p=QPainter(preview);p.setPen(QColor('#FFFFFF'));p.setFont(QFont('Segoe UI',18));p.drawText(preview.rect(),Qt.AlignmentFlag.AlignCenter,'CAMERA TEST FRAME\n640 × 480');p.end();window._on_frame(preview)
   base=dict(face=True,eye_open=True,eye_ratio=.85,no_blink=2.4,rate=17.3,rolling_rate=17.3,rolling_valid_seconds=60,microbreak_presence=676,total=191,alert_level=-1,session_sec=676,minute_history=[12,18,16,20,19,14,18,17,22,18,16],minute_valid_seconds=[60]*11)
@@ -66,7 +66,13 @@ try:
   check('no-session-dialog',not hasattr(screen,'_details_body') and not hasattr(screen,'_details_toggle'))
   window._on_stats(base);check('rolling-frequency',screen.metrics.rate==17.3);check('presence-progress',abs(screen.metrics.break_progress-676/1200)<1e-9)
   window.monitor.on_alert_triggered(0);check('alerts-still-recorded',sum(screen._alert_counts)==1)
-  screen._preview_button.click();shot('en-hidden-camera',1100,700);check('hide-does-not-stop',not screen._preview_visible and screen.camera._frame is not None);screen._preview_button.click()
+  window._on_frame(preview)
+  check('preview-arrived-before-hide',screen.camera._frame is not None and window.worker._preview_enabled)
+  screen._preview_button.click();shot('en-hidden-camera',1100,700)
+  check('hide-keeps-detection-clears-pixels',not screen._preview_visible and screen.camera._frame is None
+        and not window.worker._preview_enabled and window._camera_state=='running')
+  screen._preview_button.click()
+  check('preview-resumes-without-stale-frame',window.worker._preview_enabled and screen.camera._frame is None)
   screen._pause_button.click();check('pause-propagates',window.worker._paused);shot('en-paused',1100,700);screen._pause_button.click()
   window._on_stats(dict(base,minute_history=[0],minute_valid_seconds=[60]));check('real-zero',screen.trend._data==[0])
   window._on_stats(dict(base,minute_history=[10,20,99],minute_valid_seconds=[30,60,20]));check('weighted-and-gap',screen._frequency_value.text()=='20.0' and screen.trend._data==[20,20,None])
@@ -83,9 +89,12 @@ try:
   check('no-camera-worker',not cam.call_count and not worker.call_count)
 except BaseException:report['exceptions'].append(traceback.format_exc())
 finally:
- if window:window.close();app.processEvents()
+ if window:
+  from PyQt6.QtCore import QCoreApplication, QEvent
+  window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+  app.processEvents()
  failed=[x for x in report['checks'] if not x['pass']]
  (OUT/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf8')
- print(json.dumps({'checks':len(report['checks']),'failed':failed,'exceptions':report['exceptions'],'qt_messages':report['qt_messages'][-12:]},ensure_ascii=False));profile.cleanup()
-print(json.dumps({'final_exceptions':report['exceptions'],'final_qt_messages':report['qt_messages'][-12:]},ensure_ascii=False))
+ print(json.dumps({'checks':len(report['checks']),'failed':failed,'exceptions':report['exceptions'],'qt_messages':report['qt_messages'][-12:]}));profile.cleanup()
+print(json.dumps({'final_exceptions':report['exceptions'],'final_qt_messages':report['qt_messages'][-12:]}))
 sys.exit(1 if failed or report['exceptions'] else 0)

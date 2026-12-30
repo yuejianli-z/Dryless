@@ -31,7 +31,7 @@ class _Pages(QWidget):
         p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(len(TIPS)):
-            p.setBrush(QColor(T.BRAND if i == self.index else T.C_BORDER))
+            p.setBrush(QColor(T.BRAND) if i == self.index else T.qc_alpha(T.BRAND, 75))
             p.drawRoundedRect(QRectF(i * 12, 3, 10 if i == self.index else 5, 5), 2.5, 2.5)
 
 class CareTips(QFrame):
@@ -45,12 +45,12 @@ class CareTips(QFrame):
         self.setObjectName('CareTips')
         self.setFixedHeight(106)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setStyleSheet(f'QFrame#CareTips{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}'
+        self.setStyleSheet(f'QFrame#CareTips{{background:{T.TIP_BG};border:1px solid transparent;border-radius:{T.R_CARD}px;}}'
                           f'QFrame#CareTips:focus{{border-color:{T.CONTROL_FOCUS};}}')
-        layout = QVBoxLayout(self); layout.setContentsMargins(14, 10, 14, 12); layout.setSpacing(7)
+        layout = QVBoxLayout(self); layout.setContentsMargins(18, 12, 18, 10); layout.setSpacing(6)
         heading = QHBoxLayout(); heading.setContentsMargins(0,0,0,0)
-        self._caption = QLabel(); self._caption.setFont(T.ui_font(11, 500))
-        self._caption.setStyleSheet(f'color:{T.C_TEXT2};background:transparent;')
+        self._caption = QLabel(); self._caption.setFont(T.ui_font(12, 500))
+        self._caption.setStyleSheet(f'color:{T.BRAND};background:transparent;')
         self._caption.setFixedHeight(16)
         self._pages = _Pages()
         heading.addWidget(self._caption); heading.addStretch(); heading.addWidget(self._pages)
@@ -58,7 +58,7 @@ class CareTips(QFrame):
         content = QHBoxLayout(); content.setSpacing(12)
         self._icon = SoftIcon('eye', size=38, glyph_size=25)
         self._icon.setObjectName('TipIcon')
-        content.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignVCenter)
+        content.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout(); text.setContentsMargins(0,0,0,0); text.setSpacing(2)
         self._title = QLabel(); self._title.setFont(T.ui_font(15, 600)); self._title.setFixedHeight(21)
         self._title.setStyleSheet(f'color:{T.C_TEXT};background:transparent;')

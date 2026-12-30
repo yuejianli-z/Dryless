@@ -1,40 +1,82 @@
 # Dryless
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+English · [简体中文](README.zh-CN.md)
 
 **Blink more, dry less.**
 
-**多一点轻眨，少一点疲乏。**
+Dryless uses your computer’s camera to track blinks while you work. If you
+go too long without blinking, you’ll see a gentle reminder. After 20 minutes
+at your desk, Dryless suggests a short break. Review your blink rhythm over
+time or export your records to CSV.
 
-Dryless is a local-first desktop companion that records blink rhythm, escalates
-gentle blink reminders, and suggests a microbreak after sustained presence.
-It has native Windows and macOS implementations: the product behavior is
-shared, while each platform keeps the interaction and window conventions of
-its operating system.
+**Privacy.** Dryless processes camera frames in memory on your device. It never
+saves or uploads photos, video, or facial templates. Your settings and
+minute-by-minute blink data stay on your computer. No account is required.
 
-Camera frames are analysed in memory on the device. Dryless does not upload or
-store camera photos, video, or facial templates; it keeps only settings and
-numeric minute-level blink history locally.
+## Download and run
 
-## Download
+- **Windows 10 or 11 (x64)** — Open [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest)
+  and choose the Windows `.msi` installer or run the standalone `.exe` directly.
+  Quit Dryless from the tray before installing an update. Uninstalling the
+  MSI leaves your settings and history in place.
+- **macOS 14 or later (Apple silicon)** — Download or clone this repository on
+  your Mac, then open [`macos/release/Dryless.app`](macos/release/Dryless.app)
+  in Finder. Keep the app bundle intact. The included Mac app is version 0.2.0.
 
-The official builds are published together on the
-[GitHub Releases page](https://github.com/yuejianli-z/Dryless/releases):
+## Get started
 
-- **Windows 10/11 x64:** `Dryless-0.2.0-windows.exe`
-- **macOS 14 or later:** `macos/release/Dryless.app`
+1. Open **Monitor** and turn on the camera. Allow camera access if prompted.
+   Face the camera with your eyes naturally open while Dryless calibrates.
+2. Check your open-eye timer and your current blink rate. The rate
+   appears once Dryless has tracked your eyes for at least 30 seconds in the
+   past minute. A gap in the chart means there wasn’t enough data. A zero means
+   Dryless tracked your eyes and counted no blinks.
+3. In **Settings**, adjust the first reminder and the repeat interval. By
+   default, reminders start after 8 seconds with your eyes open and grow stronger
+   every 5 seconds. The third level repeats until you blink or monitoring
+   resets. Preview all three levels with Polite, Sharp, Ding, or Blip.
+4. In **Stats**, choose a date range and group records by hour, day, week, or
+   month. The average is the total number of blinks divided by tracked minutes.
+   Use **Export CSV** to save a copy of the records.
 
-The Windows EXE is an attached GitHub Release file. The macOS build is a
-directly runnable App bundle tracked at `macos/release/Dryless.app`; download
-or clone the repository on a Mac, then open that bundle. Checksums and
-platform-specific notes accompany the release source.
+After 20 minutes of continuous presence, a short break prompt takes priority
+over blink reminders. Tracking continues during the prompt.
 
-## Interface previews
+### Camera and reminder controls
 
-These are screenshots of the native Windows and macOS apps. Each image is shown
-at the full README content width, in the order Monitor, Stats, then Settings.
-The monitor images use the credited public portrait and contain no private
-camera capture.
+| Action | What happens |
+| --- | --- |
+| Hide the preview | The camera keeps running and Dryless keeps counting blinks. |
+| Mute sounds | Visual reminders stay on. |
+| Pause reminders | Both sound and visual reminders pause. Blink tracking continues. |
+| Stop the camera | Dryless releases the camera and ends the session. |
+
+Use the Windows notification area or the macOS menu bar to reopen Dryless,
+control the camera and reminders, or quit. Dryless remembers your camera
+choice the next time you open the app. Both apps support English and
+Simplified Chinese.
+
+### Windows controls
+
+- **Monitor** can show the last 15, 30, or 60 minutes, or choose the window
+  automatically. Each cell represents one minute. Use the left and right
+  arrow keys on the chart to inspect individual minutes.
+- The timer pauses when you close your eyes or tracking briefly drops out.
+  A confirmed blink, a longer rest or an extended tracking loss starts a new
+  interval. Blink reminders stay quiet while your eyes are closed.
+- In **Stats**, higher bubbles indicate faster blink rates. Larger bubbles
+  mean more tracked time. Select a bubble to explore a shorter period.
+  Hollow dots mark missing data. The dashed line shows your average for the
+  selected range.
+- In **Settings → General**, choose System, Light, or Warm gray. If Dryless
+  counts brief squints as blinks, open **Advanced detection** to set a minimum
+  closure time or a number of consecutive closed-eye samples. You can also
+  check for updates in **General**.
+
+## Screenshots
+
+The monitor previews use a [licensed portrait](#documentation-artwork-credit).
+They contain no private camera footage.
 
 ### Windows
 
@@ -64,40 +106,12 @@ camera capture.
 
 <img src="docs/images/macos/settings-en.png" alt="Dryless macOS Settings" width="100%">
 
-## What both platforms do
+## Build from source
 
-- Start or release the local camera explicitly; hiding preview, pausing alerts,
-  muting sound, and stopping the camera remain separate controls.
-- Count blink events from local face and eye measurement, then show a rolling
-  60-second rate and fixed one-minute rhythm cells. A rate requires at least
-  30 seconds of valid eye-detection time; a real zero and missing data remain
-  distinct.
-- Escalate blink reminders through exactly three levels: first, second, and
-  stronger. The third level repeats until a blink or state change resets it.
-- Offer Polite, Sharp, Ding, and Blip sound themes. Selecting a theme previews
-  its first stage; **Preview all 3** plays the three stages in order.
-- Trigger a single 20-minute microbreak prompt after continuous detected
-  presence. It temporarily takes priority over blink reminders while detection
-  and numeric recording continue.
-- Keep minute history locally, aggregate by hour/day/week/month, and export
-  CSV. The interface is available in English and Simplified Chinese.
-- Stay available in the Windows notification area or macOS menu bar for camera,
-  pause, sound, open-window, and quit controls.
+### Windows
 
-The detailed behavior contract is maintained in
-[docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md).
-
-## Platform implementations
-
-| Platform | Runtime | Source | Development validation |
-| --- | --- | --- | --- |
-| Windows | Python / PyQt6 / MediaPipe | [Windows app](main.py) | [release note](docs/RELEASE.md) |
-| macOS | SwiftUI / AVFoundation / Vision | [macOS app](macos/) | [release note](docs/RELEASE.md) |
-
-### Windows development
-
-The Windows 0.2.0 build uses Python 3.14 x64. From the
-repository root:
+The [Windows app](main.py) uses Python, PyQt6, and MediaPipe. Run these
+commands from the repository root with Python 3.14 x64.
 
 ```powershell
 python -m venv .venv
@@ -105,36 +119,28 @@ python -m venv .venv
 .venv\Scripts\python -m unittest discover -s tests -v
 .venv\Scripts\python main.py
 .venv\Scripts\python build.py
+.venv\Scripts\python -B tools/installer/build_msi.py
 ```
 
-`build.py` writes a versioned portable executable under `dist/`; it does not
-overwrite previous build directories. The package uses a temporary profile for its
-`--self-test` and `--camera-smoke` checks, so those commands do not modify
-personal history or save camera frames.
+The build writes a standalone `Dryless.exe` and a `Dryless-portable` folder
+under `dist/<version>/`. Keep the folder together when using the portable build.
+The [installer builder](tools/installer/INSTALLER.md) writes the MSI to `qa-output/installer/`.
 
-### macOS development
+### macOS
 
-Dryless for macOS requires macOS 14 or later and a compatible Apple Swift
-toolchain. From the repository root:
+The [Mac app](macos/) uses SwiftUI, AVFoundation, and Vision. With macOS 14
+or later and a compatible Apple Swift toolchain, run these commands from the
+repository root.
 
 ```bash
 cd macos
 swift build --product DrylessMac
 swift run DrylessCoreChecks
 ./script/build_and_run.sh
-./script/package_release.sh
 ```
 
-The helper stages a development app at `macos/dist/Dryless.app`.
-`package_release.sh` creates the directly runnable App bundle at
-`macos/release/Dryless.app` on a Mac.
-
-## Release integrity
-
-Source stays in Git; the Windows executable is attached to the matching GitHub
-Release, and the directly runnable macOS App bundle is kept at
-`macos/release/Dryless.app`. See the single [release note](docs/RELEASE.md).
-Do not treat a successful build or a preview image as camera-accuracy evidence.
+The development app is staged at `macos/dist/Dryless.app`. See the
+[Mac packaging notes](docs/release/macos-2026-09-15.md) for the bundled build.
 
 ## Documentation artwork credit
 
@@ -148,7 +154,7 @@ source image and usage boundary are recorded in
 
 Dryless-owned source is released under the [MIT License](LICENSE). Third-party
 components keep their own terms. In particular, the packaged Windows PyQt6
-application includes GPLv3 components and is not an MIT-only executable; see
+application includes GPLv3 components. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled notices before
 redistributing a package.
 

@@ -1,11 +1,11 @@
 """Top title bar with screen title, alert chip, and window controls."""
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QFrame, QStackedWidget, QPushButton, QStyleOptionButton, QStyle, QSizePolicy
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QSize
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QActionGroup, QFontMetrics, QFontMetrics
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QActionGroup, QFontMetrics
 import config
 from config import save_config
 import theme as T
-from i18n import t, _STRINGS, _STRINGS
+from i18n import t, _STRINGS
 from widgets.soft_icon import icon
 from widgets.selection_popup import build_menu
 
@@ -46,12 +46,12 @@ class _WinBtn(QWidget):
 
         # 图标颜色：关闭时 hover 变红，其余始终用 C_TEXT2
         if self._kind == "close" and self._hover:
-            icon_c = QColor("#C05050")
+            icon_c = QColor(T.DANGER)
         else:
             icon_c = QColor(T.C_TEXT2)
 
         pen = QPen(icon_c)
-        pen.setWidthF(1.6)
+        pen.setWidthF(1.35)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
 
@@ -176,19 +176,28 @@ class TitleBar(QFrame):
         self._controls.setFixedHeight(36)
         lay = QHBoxLayout(self._controls)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(10)
+        lay.setSpacing(5)
         header_layout.addWidget(self._controls)
 
         self._chip = _Chip(self)
         self._chip.hide()  # Current alerts already have a status and reminder strip.
-        self._control_layout = lay
+        # The three global actions travel as one group, independent of page actions.
+        cluster = QFrame()
+        cluster.setObjectName("QuickControls")
+        cluster.setStyleSheet(f"QFrame#QuickControls{{background:{T.C_CARD};border:none;border-radius:11px;}}")
+        cluster.setFixedHeight(34)
+        self._control_layout = QHBoxLayout(cluster)
+        self._control_layout.setContentsMargins(4, 3, 4, 3)
+        self._control_layout.setSpacing(3)
+        lay.addWidget(cluster)
+        lay.addSpacing(7)
 
         self._camera_btn = QPushButton()
         self._camera_btn.setFont(T.ui_font(T.TYPE_CONTROL, 500))
         self._camera_btn.setFixedSize(32, 28)
         self._camera_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._camera_btn.clicked.connect(self.cameraToggled.emit)
-        lay.addWidget(self._camera_btn)
+        self._control_layout.addWidget(self._camera_btn)
         self.setCameraState("off")
 
         # 语言切换按钮
@@ -196,7 +205,7 @@ class TitleBar(QFrame):
         self._lang_btn.setFixedHeight(28)
         language_font = T.ui_font()
         language_font.setFamilies([T.FONT_UI] + T.FONT_FB)
-        language_font.setPixelSize(11)
+        language_font.setPixelSize(12)
         language_font.setWeight(QFont.Weight.Medium)
         self._lang_btn.setFont(language_font)
         self._lang_btn.setIcon(icon("globe", size=16))
@@ -206,7 +215,11 @@ class TitleBar(QFrame):
         self._lang_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._lang_btn.clicked.connect(self._toggle_lang)
         self._refresh_lang_btn()
-        lay.addWidget(self._lang_btn)
+        rule = QFrame()
+        rule.setFixedSize(1, 14)
+        rule.setStyleSheet(f"background:{T.C_BORDER};border:none;")
+        self._control_layout.addWidget(rule)
+        self._control_layout.addWidget(self._lang_btn)
 
         # 窗口控制按钮
         for kind, sig_name in [("min", "minClicked"), ("max", "maxClicked"), ("close", "closeClicked")]:
@@ -263,7 +276,7 @@ class TitleBar(QFrame):
         self._lang_btn.setAccessibleName("界面语言：简体中文" if lang == "zh" else "Interface language: English")
         self._lang_btn.setStyleSheet(
             f"QPushButton{{background:transparent;border:none;outline:none;"
-            f"border-radius:8px;font-size:11px;font-weight:500;"
+            f"border-radius:8px;font-size:12px;font-weight:500;"
             f"color:{T.C_TEXT2};padding:2px 6px;text-align:center;}}"
 
         )
@@ -290,23 +303,27 @@ class TitleBar(QFrame):
             "starting": ("摄像头：启动中", "Camera: starting"),
             "running": ("摄像头：开", "Camera: on"),
             "stopping": ("摄像头：关闭中", "Camera: stopping"),
-            "error": ("摄像头：故障", "Camera: error"),
+            "error": ("摄像头：不可用，点击重试", "Camera: unavailable, retry"),
         }
         self._camera_btn.setText("")
         self._camera_btn.setIcon(icon("camera" if state == "running" else "camera_off", 18))
         self._camera_btn.setIconSize(QSize(18, 18))
         self._camera_btn.setAccessibleName(labels[state][0 if zh else 1])
-        self._camera_btn.setAccessibleDescription(("点击切换；启动中点击可取消。" if zh else "Click to toggle; click during startup to cancel."))
+        if state == "error":
+            self._camera_btn.setAccessibleDescription("重新连接摄像头" if zh else "Reconnect the camera")
+        else:
+            self._camera_btn.setAccessibleDescription("点击切换，启动中点击可取消。" if zh else "Click to toggle or cancel startup.")
         self._camera_btn.setEnabled(state != "stopping")
         self._camera_btn.setToolTip("")
         self._camera_btn.setStyleSheet(self._control_style())
 
     @staticmethod
     def _control_style():
-        return (f"QPushButton{{background:{T.C_CARD};color:{T.C_TEXT};border:none;"
+        return (f"QPushButton{{background:transparent;color:{T.C_TEXT};border:1px solid transparent;outline:none;"
                 "border-radius:8px;padding:0px;text-align:center;}"
                 f"QPushButton:hover{{background:{T.C_SURFACE};}}"
-                f"QPushButton:focus{{border:1px solid {T.CONTROL_FOCUS};}}"
+                f"QPushButton:pressed{{background:{T.BRAND_SOFT};}}"
+                f"QPushButton:focus{{background:{T.BRAND_SOFT};}}"
                 f"QPushButton:disabled{{color:{T.C_TEXT3};background:{T.C_SURFACE};}}")
 
     def setPageHeader(self, header):

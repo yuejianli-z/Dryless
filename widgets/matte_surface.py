@@ -1,7 +1,7 @@
 """Quiet background material, kept behind native text and interactive widgets."""
 import random
 from PyQt6.QtCore import Qt, QEvent, QRectF
-from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPixmap, QPen
+from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPixmap
 from PyQt6.QtWidgets import QWidget
 import theme as T
 
@@ -27,7 +27,7 @@ class MatteSurface(QWidget):
         self.show();self.lower()
 
     def _fit(self):
-        self.setGeometry(0,0,max(0,self._host.width()-1),self._host.height())
+        self.setGeometry(0,0,self._host.width(),self._host.height())
 
     def eventFilter(self,obj,event):
         if obj is self._host and event.type() in (QEvent.Type.Resize,QEvent.Type.Show):
@@ -42,5 +42,4 @@ class MatteSurface(QWidget):
         fill.setColorAt(1,QColor(T.MATTE_BOTTOM))
         p.fillRect(self.rect(),fill)
         p.drawTiledPixmap(self.rect(),self._grain)
-        p.setPen(QPen(QColor(255,255,255,35),1))
-        p.drawLine(self.width()-1,1,self.width()-1,self.height()-1)
+        p.end()

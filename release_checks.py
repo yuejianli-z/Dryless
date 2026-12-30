@@ -42,49 +42,149 @@ def run(app, output, camera=False):
                 early.append(second)
         check('microbreak-no-early-trigger', not early)
         check('microbreak-at-20-minutes', clock.update(True, 1200)['started'])
+        from blink_motion import OpenEyeClock
+        eyes = OpenEyeClock()
+        for tick in range(71):
+            eyes.sample(tick / 10, True, True)
+        eyes.sample(7.1, False, False)
+        eyes.sample(7.2, True, True)
+        check('eyes-missing-freezes-timer', abs(eyes.elapsed - 7.) < 1e-8)
+        for tick in range(73, 83):
+            eyes.sample(tick / 10, True, False)
+        check('eyes-rest-suppresses-reminders', eyes.resting and not eyes.running and eyes.elapsed == 0.)
+        eyes.sample(8.3, True, True)
+        check('eyes-fresh-start', eyes.running and not eyes.resting and eyes.elapsed == 0.)
         from PyQt6.QtGui import QFontDatabase
         for family in ('Dryless Sans', 'Dryless CJK'):
             check('font:' + family, family in QFontDatabase.families())
         # MediaPipe really creates its native task and processes a synthetic frame.
+        check('camera-off-lazy-import', 'cv2' not in sys.modules and 'mediapipe' not in sys.modules)
+        import time
+        window = ui.DrylessApp(start_worker=False)
+        window.show()
+        app.processEvents()
+        report['window_ready_perf_ns'] = time.perf_counter_ns()
+        check('window-first-paint-before-camera-imports',
+              'cv2' not in sys.modules and 'mediapipe' not in sys.modules)
+        from capture_policy import CapturePolicy, limit_opencv_threads
+        import cv2
+        limit_opencv_threads()
+        check('opencv-thread-limit', cv2.getNumThreads() <= 2)
+        if sys.platform == 'win32':
+            for backend in (cv2.CAP_MSMF, cv2.CAP_DSHOW):
+                registry = cv2.videoio_registry
+                check('camera-backend-' + registry.getBackendName(backend),
+                      registry.hasBackend(backend) and registry.isBackendBuiltIn(backend))
+        from PyQt6.QtGui import QImageReader
+        for asset in ('icon.png', 'assets/icons/desktop-eye-sage.ico'):
+            check('decode-' + asset, not QImageReader(str(base / asset)).read().isNull())
         from blink_detector import BlinkDetector
         import numpy as np
         detector = BlinkDetector()
         try:
-            detector.process_frame(np.zeros((480, 640, 3), dtype=np.uint8))
+            blank = np.zeros((480, 640, 3), dtype=np.uint8)
+            detector.process_frame(blank)
+            check("pinned-landmark-converter", detector._adapter is not None)
             check('model-loaded-no-face-on-black', not detector.face_detected)
+            policy = CapturePolicy()
+            for i in range(6):
+                policy.observed(i / 15, blank, False, False)
+            check('quiet-hidden-skips', not policy.should_detect(
+                blank, 12, .40, 2, False, detector))
+            check('visible-resumes-immediately', policy.should_detect(
+                blank, 13, .41, 2, True, detector))
         finally:
             detector.release()
-        window = ui.DrylessApp(start_worker=False)
-        window.show()
         if camera:
             config.SOUND_ENABLED = False
             window.worker.setSoundEnabled(False)
-            seen = {'frames': 0, 'samples': 0, 'face_seen': False}
-            window.worker.frameReady.connect(lambda frame: seen.update(frames=seen['frames'] + 1))
-            def stats(value):
-                seen['samples'] += 1
-                seen['face_seen'] |= bool(value.get('face'))
-            window.worker.stats.connect(stats)
-            window.worker.errorReported.connect(report['errors'].append)
-            window.setCameraEnabled(True, persist=False)
-            seen['running_sessions'] = 0
-            def camera_state(state):
-                if state == 'running':
-                    seen['running_sessions'] += 1
-            window.cameraStateChanged.connect(camera_state)
+            from camera_access import camera_interfaces, access_denied
+            seen = {'frames': 0, 'samples': 0, 'running_sessions': 0, 'attempts': [],
+                    'video_interface': camera_interfaces(), 'denied': access_denied()}
+
+            def start_session():
+                row = {'frames': 0, 'samples': 0, 'ready': False, 'reason': None}
+                seen['attempts'].append(row)
+                window.setCameraEnabled(True, persist=False)
+                worker = window.worker
+                # A retry replaces the worker. Observe both sessions independently.
+                def capture():
+                    if not row['ready']:
+                        row['ready'] = True
+                        seen['running_sessions'] += 1
+                def count(field):
+                    row[field] += 1
+                    seen[field] += 1
+                def failed(message):
+                    row['reason'] = message if message.startswith("camera:") else "start-failed"
+                worker.captureReady.connect(capture)
+                worker.frameReady.connect(lambda: count('frames'))
+                worker.stats.connect(lambda _: count('samples'))
+                worker.errorReported.connect(failed)
+                if not worker.isRunning() and worker._stop_requested.is_set():
+                    failed("start-failed")
+
             def stop_first():
                 window.setCameraEnabled(False, persist=False)
                 check('camera-stop-clears-preview', window.monitor.camera._frame is None)
-            QTimer.singleShot(5000, stop_first)
-            QTimer.singleShot(6800, lambda: window.setCameraEnabled(True, persist=False))
-            QTimer.singleShot(12000, app.quit)
+            QTimer.singleShot(0, start_session)
+            QTimer.singleShot(5300, stop_first)
+            QTimer.singleShot(7100, start_session)
+            QTimer.singleShot(12600, app.quit)
             app.exec()
             report['camera'] = seen
-            check('real-camera-reopens-second-session', seen['running_sessions'] == 2)
-            check('real-camera-frames', seen['frames'] >= 5)
-            check('real-camera-detection-samples', seen['samples'] >= 5)
+            for key, condition in (
+                ('real-camera-reopens-second-session', seen['running_sessions'] == 2),
+                ('real-camera-frames', all(a['frames'] >= 5 for a in seen['attempts'])),
+                ('real-camera-detection-samples', all(a['samples'] >= 5 for a in seen['attempts'])),
+            ):
+                report['checks'].append({'name': key, 'passed': condition})
+            report['errors'].extend(a['reason'] for a in seen['attempts'] if a['reason'])
         else:
             from PyQt6.QtTest import QTest
+            from datetime import datetime, timedelta
+            import history_store
+            from blink_motion import BlinkMotion
+            motion = BlinkMotion()
+            for i in range(10):
+                motion.sample(i / 10, (.30, .30), .40, 0)
+            check('blink-side-closed', not motion.sample(1., (.09, .144), .40, 0))
+            check('blink-side-reopened', motion.sample(1.06, (.30, .30), .40, 0))
+            check('blink-no-repeat', not motion.sample(1.12, (.30, .30), .40, 0))
+            for minimum in (60, 61):
+                motion = BlinkMotion()
+                for i in range(10):
+                    motion.sample(i / 10, (.30, .30), .40, minimum)
+                steps = ((0, .15), (20, .09), (60, .09), (80, .15), (140, .30))
+                events = [motion.sample(1 + t / 1000, (x, x), .40, minimum) for t, x in steps]
+                check('blink-duration-' + str(minimum), events == [False] * 4 + [minimum == 60])
+            for closed in (1, 2):
+                motion = BlinkMotion()
+                samples = [(.30, .30)] * 10 + [(.07, .08)] * closed + [(.30, .30)] * 2
+                count = sum(motion.sample(i / 30, eyes, .40, 0, 2) for i, eyes in enumerate(samples))
+                check(f"blink-consecutive-{closed}", count == int(closed == 2))
+            window.settings._closure_modes[1].click()
+            check("closure-mode-switch", config.MIN_CLOSED_FRAMES == 2 and config.MIN_CLOSED_MS == 0)
+            window.settings._closure_modes[0].click()
+            check("closure-auto-restore", not config.MIN_CLOSED_FRAMES and not config.MIN_CLOSED_MS)
+            check("star-sidebar", window.sidebar._star_prompt is not None)
+            stamp = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
+            day = stamp.date()
+            for i, (blinks, valid) in enumerate(((10, 30.), (0, 0.))):
+                history_store.append_minute_async(blinks, i, stamp + timedelta(minutes=i),
+                    valid, session_id='test').result(timeout=5)
+            rows = history_store.summary_async(day, day, False).result(timeout=5)[0][day]
+            check('history-weighted-rate', len(rows) == 1 and rows[0]['minutes'] == .5
+                  and rows[0]['blinks'] == 10 and rows[0]['missing'] == 1)
+            exported = list(history_store.export_rows(day, day))
+            check('history-export-missing', len(exported) == 2 and exported[0][4:6] == (10, 30.)
+                  and exported[1][4:7] == (None, 0., 'insufficient_tracking'))
+            import threading
+            csv_file = Path(config.DATA_DIR) / 'check.csv'
+            records = history_store.export_csv_async(
+                day, day, csv_file, threading.Event()).result(timeout=5)
+            check('history-atomic-export', records == 2 and csv_file.exists()
+                  and 'insufficient_tracking' in csv_file.read_text(encoding='utf-8-sig'))
             geometry = {}
             for lang in ('zh', 'en'):
                 config.LANGUAGE = lang
@@ -105,6 +205,47 @@ def run(app, output, camera=False):
                             geometry[key] = dimensions
                         else:
                             check(f'{width}/{page}/language-layout', dimensions == geometry[key])
+            window._on_history_error("injected error")
+            window._on_nav('stats')
+            for _ in range(100):
+                if window.stats._pending is None:
+                    break
+                QTest.qWait(10)
+            check('history-write-warning-survives-refresh', window.stats._pending is None
+                  and 'could not be saved' in window.stats._status.text())
+            window._on_nav('monitor')
+            worker = window.worker
+            for mode in ('dark', 'light'):
+                window._apply_theme(mode)
+                app.processEvents()
+                check('theme-' + mode, ui.T.DARK == (mode == 'dark')
+                      and window.worker is worker and not worker.isRunning()
+                      and ui.T.C_BG in window._root.styleSheet())
+            window._on_nav('settings')
+            settings = window.settings
+            settings._show_tab(1)
+            app.processEvents()
+            from PyQt6.QtCore import QPoint
+            def bounds(button):
+                return button.rect().translated(button.mapTo(window, QPoint()))
+            toggle = settings._appearance_buttons['dark']
+            anchor = bounds(toggle)
+            toggle.click()
+            app.processEvents()
+            check('warm-default', ui.T.DARK and ui.T.APPEARANCE == 'warm'
+                  and ui.T.C_BG == '#201E1C' and toggle.isChecked())
+            for mode in ('light', 'dark', 'light'):
+                settings._appearance_buttons[mode].click()
+                app.processEvents()
+                stored = json.loads(Path(config._CONFIG_FILE).read_text(encoding='utf8'))
+                check('appearance-' + mode, stored['THEME_MODE'] == mode
+                      and ui.T.APPEARANCE == ('warm' if mode == 'dark' else 'light')
+                      and all(b.isChecked() == (k == mode) for k, b in settings._appearance_buttons.items())
+                      and ui.T.C_BG in window._root.styleSheet()
+                      and ui.T.BRAND in window.sidebar._project_button.styleSheet()
+                      and ui.T.CHOICE in toggle.styleSheet()
+                      and window.worker is worker and not worker.isRunning()
+                      and anchor == bounds(toggle))
             window._on_nav('monitor')
             window.setPaused(True)
             check('pause-propagation', window.worker._paused)

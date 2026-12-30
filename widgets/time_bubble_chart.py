@@ -8,26 +8,24 @@ from __future__ import annotations
 import math
 from datetime import timedelta
 
-from PyQt6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, QSizeF, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PyQt6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, pyqtSignal
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QScrollArea, QFrame, QSizePolicy, QLabel
 
 import config
 import theme as T
-from widgets.chart_label_layout import place_mean_label
 
 
-COLOR_LOW = "#D95C50"
-COLOR_MID = "#E4B840"
-COLOR_HIGH = "#8BA58D"
+# The arc, minute strip, historical points and both keys share one scale.
+COLOR_LOW = "#B87761"
+COLOR_MID = "#A88E60"
+COLOR_HIGH = "#738E88"
+# Muted terracotta, sand and sage stay separate against the warm card.
+_DARK_RANGE = ("#E39581", "#E1C49A", "#8FC6AC")
 
 
-def _font(size=11, bold=False):
-    font = T.ui_font()
-    font.setFamilies([T.FONT_UI] + T.FONT_FB)
-    font.setPixelSize(size)
-    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
-    return font
+def _font(size=12):
+    return T.ui_font(size)
 
 
 def _blend(a, b, amount):
@@ -38,11 +36,18 @@ def _blend(a, b, amount):
 
 
 def _color(value, reference):
-    # Fixed across dates and grains. Red through golden yellow to soft green;
-    # the legend and every data point use this same continuous mapping.
+    # A fixed midpoint keeps the same rate comparable across time windows.
     offset = float(value) - reference
     strength = min(1., abs(offset) / 6.)
-    return _blend(COLOR_MID, COLOR_LOW if offset < 0 else COLOR_HIGH, strength)
+    low, mid, high = _DARK_RANGE if T.DARK else (COLOR_LOW, COLOR_MID, COLOR_HIGH)
+    return _blend(mid, low if offset < 0 else high, strength)
+
+
+def _scale(start, end, reference=16.):
+    gradient = QLinearGradient(start, 0, end, 0)
+    for offset in (-6, 0, 6):
+        gradient.setColorAt(.5 + offset / 12, _color(reference + offset, reference))
+    return gradient
 
 
 class TimeBubbleChart(QWidget):
@@ -78,8 +83,8 @@ class TimeBubbleChart(QWidget):
         self.scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         # Override main.py's global zero-height horizontal scrollbar rule locally.
         self.scroll.horizontalScrollBar().setStyleSheet(
-            "QScrollBar:horizontal { height: 10px; background: #EAF2EC; border: none; margin: 0; }"
-            "QScrollBar::handle:horizontal { background: #B9CEBF; min-width: 28px; border-radius: 4px; }"
+            "QScrollBar:horizontal { height: 10px; background: " + T.C_SURFACE + "; border: none; margin: 0; }"
+            "QScrollBar::handle:horizontal { background: " + T.CONTROL_BORDER + "; min-width: 28px; border-radius: 4px; }"
             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
             "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }")
         self.canvas = _BubbleCanvas(self)
@@ -93,13 +98,15 @@ class TimeBubbleChart(QWidget):
         # A permanent two-line readout keeps exact values available without
         # covering data or changing chart geometry on hover/keyboard selection.
         self.detail = QLabel(self)
-        self.detail.setFont(_font(11))
+        self.detail.setFont(_font())
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
-        self.detail.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail.setFixedHeight(42)
         self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        self.detail.setStyleSheet(f"color: {T.C_TEXT2}; background: transparent; border: none;")
-        self.detail.setContentsMargins(0, 3, 0, 0)
+        self.detail.setStyleSheet(
+            f"color: {T.C_TEXT2}; background: {T.C_SURFACE}; border: none; border-radius: {T.R_SM}px;")
+        self.detail.setContentsMargins(10, 0, 10, 0)
+        self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
         self._show_detail()
         self.setAccessibleName(self._tr("眨眼时间气泡图", "Blink frequency timeline"))
@@ -113,9 +120,11 @@ class TimeBubbleChart(QWidget):
     def set_language(self, language=None):
         self._language = language
         self.setAccessibleName(self._tr("眨眼时间气泡图", "Blink frequency timeline"))
+        self.canvas.setAccessibleName(self._tr("气泡图，方向键选择，回车展开",
+                                              "Timeline. Arrow keys select, Enter explores."))
         self.canvas.update()
         self.legend.update()
-        self._show_detail()
+        self._show_detail(self.canvas._hovered)
 
     def set_data(self, points, grain, mean=None, reference=16.0, axis_max=None):
         if grain not in ("hour", "day", "week", "month"):
@@ -158,6 +167,7 @@ class TimeBubbleChart(QWidget):
         self._legend_values = values
         self.canvas._selected = -1
         self.canvas._hovered = -1
+        self.canvas.unsetCursor()
         self.canvas._hits = []
         self.canvas.setMinimumWidth(max(0, len(self._points) * 24 + 85) if len(self._points) > 55 else 0)
         self.scroll.horizontalScrollBar().setValue(0)
@@ -174,12 +184,15 @@ class TimeBubbleChart(QWidget):
         return math.sqrt(max(0, minutes) / self._max_minutes) * self._radius_max
 
     def _duration(self, minutes):
-        minutes = int(round(minutes))
-        hours, remainder = divmod(minutes, 60)
+        duration, seconds = divmod(round(minutes * 60), 60)
+        hours, remainder = divmod(duration, 60)
+        if seconds and not hours:
+            return self._tr((f"{remainder}分" if remainder else "") + f"{seconds}秒",
+                            (f"{remainder}m " if remainder else "") + f"{seconds}s")
         if hours:
             return (f"{hours}小时" + (f"{remainder}分" if remainder else "")) if self._tr("zh", "en") == "zh" else (
                 f"{hours}h" + (f" {remainder}m" if remainder else ""))
-        return self._tr(f"{minutes}分钟", f"{minutes} min")
+        return self._tr(f"{duration}分钟", f"{duration} min")
 
     def _period_label(self, row):
         start, end = row["start"], row["end"] - timedelta(microseconds=1)
@@ -197,20 +210,28 @@ class TimeBubbleChart(QWidget):
                           if self._valid(self._points[i])), -1)
         if index < 0 or index >= len(self._points):
             self.detail.setText(self._tr("暂无记录", "No records yet"))
+            self.detail.setAccessibleName(self.detail.text())
             return
         row = self._points[index]
+        if not self._valid(row):
+            reason = (self._tr("有效检测不足", "Insufficient tracking") if row.get("missing")
+                      else self._tr("未记录", "No record"))
+            self.detail.setText(self._period_label(row) + "   ·   " + reason)
+            self.detail.setAccessibleName(self.detail.text())
+            return
         first = [self._period_label(row),
                  self._tr(f"平均 {row['average']:.1f} 次/分", f"Average {row['average']:.1f}/min"),
                  self._tr("记录 ", "Recorded ") + self._duration(row['minutes'])]
         second = []
         if row.get('total') is not None:
-            second.append(self._tr(f"眨眼 {row['total']:,} 次", f"{row['total']:,} blinks"))
+            unit = "blink" if row["total"] == 1 else "blinks"
+            second.append(self._tr(f"眨眼 {row['total']:,} 次", f"{row['total']:,} {unit}"))
         if self._grain != 'hour':
             days = f"{row.get('recorded_days', 0)}/{row.get('calendar_days', 1)}"
-            second.append(self._tr(f"记录 {days} 天", f"{days} days recorded"))
+            second.append(self._tr(f"记录 {days} 天", f"Days recorded {days}"))
         if row.get('partial'):
             second.append(self._tr("部分周期", "Partial period"))
-        self.detail.setText("   ·   ".join(first) + "\n" + "   ·   ".join(second))
+        self.detail.setText("   ·   ".join(first + second))
         self.detail.setAccessibleName(self.detail.text())
 
 
@@ -236,22 +257,28 @@ class _BubbleCanvas(QWidget):
         p.setFont(_font())
         # Header has enough clearance for a fallback label even when a large
         # bubble sits at the maximum frequency and extends above the plot.
-        left, right, top, bottom = 48., self.width() - 25., 38., self.height() - 32.
+        # Reserve a separate lane for hollow points. A genuine zero still sits
+        # on the baseline and the largest circle must clear its date label.
+        left, right, top, bottom = 48., self.width() - 25., 44., self.height() - 44.
         width, height = max(1., right - left), max(1., bottom - top)
         y = lambda value: bottom - value / c._axis_max * height
-        p.fillRect(QRectF(left, y(20), width, y(15) - y(20)), QColor('#EDF4EF'))
-        p.setPen(QPen(QColor('#C5DCCE'), 1))
+        p.fillRect(QRectF(left, y(20), width, y(15) - y(20)), QColor(T.CHART_BAND))
+        guide = _blend(T.CHART_BAND, T.CHART_GUIDE, .72) if T.DARK else QColor(T.CHART_GUIDE)
+        grid = _blend(T.C_CARD, T.C_BORDER, .72) if T.DARK else QColor(T.C_BORDER)
+        p.setPen(QPen(guide, 1))
         for bound in (15, 20):
             p.drawLine(QPointF(left, y(bound)), QPointF(right, y(bound)))
         value = 0.
         while value <= c._axis_max:
             yy = y(value)
-            p.setPen(QPen(QColor(T.C_BORDER), 1))
-            p.drawLine(QPointF(left, yy), QPointF(right, yy))
+            if value not in (15, 20):
+                p.setPen(QPen(grid, 1))
+                p.drawLine(QPointF(left, yy), QPointF(right, yy))
             p.setPen(QColor(T.C_TEXT3))
             p.drawText(QRectF(0, yy - 9, left - 11, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{value:g}")
             value += c._tick_step if hasattr(c, "_tick_step") else 10.
-        p.drawText(QRectF(left, 4, 400, 20), c._tr("频率 · 次/记录分钟", "Frequency · blinks / recorded min"))
+        p.drawText(QRectF(left, 2, 400, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   c._tr("眨眼频率（次/分）", "Blink rate (blinks/min)"))
         self._hits = []
         self._mean_label_rect = None
         self._mean_label_fallback = False
@@ -276,103 +303,120 @@ class _BubbleCanvas(QWidget):
             c._radius_max = new_radius
             c.legend.update()
         tick_every = max(1, math.ceil(len(rows) / max(1, width // (90 if c._grain == "month" else 75))))
+        def date_label(row):
+            dt = row.get("period_start", row["start"])
+            return f"{dt:%H:%M}" if c._grain == "hour" else (
+                f"{dt:%Y/%m}" if c._grain == "month" else f"{dt:%m/%d}")
+        # Prioritize the final visible date over the penultimate tick, even
+        # for partial periods considerably narrower than the others.
+        fm = p.fontMetrics()
+        last_width = fm.horizontalAdvance(date_label(rows[-1])) + 6
+        last_start = min(centers[-1] - last_width / 2, self.width() - last_width)
         last_label_end = -1000
         for index, row in enumerate(rows):
             if index % tick_every and index != len(rows) - 1:
                 continue
-            dt = row.get("period_start", row["start"])
-            label = f"{dt:%H:%M}" if c._grain == "hour" else (
-                f"{dt:%Y/%m}" if c._grain == "month" else f"{dt:%m/%d}")
-            xx, label_width = centers[index], p.fontMetrics().horizontalAdvance(label) + 6
+            label = date_label(row)
+            xx, label_width = centers[index], fm.horizontalAdvance(label) + 6
+            xx = min(xx, self.width()-label_width/2)
+            if 0 < index < len(rows)-1 and xx + label_width/2 + 8 >= last_start:
+                continue
             if xx - label_width / 2 <= last_label_end + 8:
                 continue
             p.setPen(QColor(T.C_TEXT3))
-            p.drawText(QRectF(xx - label_width / 2, bottom + 13, label_width, 18), Qt.AlignmentFlag.AlignCenter, label)
+            p.drawText(QRectF(xx - label_width / 2, bottom + 21, label_width, 18), Qt.AlignmentFlag.AlignCenter, label)
             last_label_end = xx + label_width / 2
         if c._mean is not None:
             yy = y(c._mean)
-            pen = QPen(QColor("#919AA6"), 1)
-            pen.setDashPattern([4, 5])
+            mean_ink = _blend(T.C_TEXT3, T.C_CARD, .20) if T.DARK else QColor(T.C_TEXT3)
+            pen = QPen(mean_ink, 1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap)
+            pen.setDashPattern([5, 5])
             p.setPen(pen)
             p.drawLine(QPointF(left, yy), QPointF(right, yy))
         path = QPainterPath()
         previous = None
-        previous_point = None
-        segments = []
         for index, row in enumerate(rows):
             if not c._valid(row):
                 previous = None
-                previous_point = None
-                p.setPen(QPen(QColor("#C7C7C2"), 1.5))
-                p.drawLine(QPointF(centers[index] - 2, bottom + 7), QPointF(centers[index] + 2, bottom + 7))
+                # Keep missing periods off the zero line and out of the path.
+                self._hits.append((index, QPointF(centers[index], bottom + 10), 3.5))
                 continue
             point = QPointF(centers[index], y(row["average"]))
             if previous is not None and previous["end"] == row["start"]:
                 path.lineTo(point)
-                segments.append((previous_point, point))
             else:
                 path.moveTo(point)
             previous = row
-            previous_point = point
-            self._hits.append((index, point, c._radius(row["minutes"])))
-        p.setPen(QPen(QColor("#BAC0C8"), 1.2))
+            self._hits.append((index, point, max(3., c._radius(row["minutes"]))))
+        connector = _blend(T.CONTROL_BORDER, T.C_TEXT3, .27) if T.DARK else QColor(T.CONTROL_BORDER)
+        p.setPen(QPen(connector, 1.25))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         for index, center, radius in self._hits:
             row = rows[index]
-            color = _color(row["average"], c._reference)
-            fill = QColor(color)
-            fill.setAlpha(235)
             active = index == self._hovered or (self.hasFocus() and index == self._selected)
-            pen = QPen(QColor("#1F2937") if active else color.darker(112), 2 if active else 1)
-            if row.get("partial"):
+            if not c._valid(row):
+                p.setPen(QPen(QColor(T.C_TEXT2 if active else T.C_TEXT3), 1.5 if active else 1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(center, radius, radius)
+                continue
+            color = _color(row["average"], c._reference)
+            # An opaque fill masks the connector. A slight tonal edge keeps
+            # small circles distinct from the tinted reference band.
+            fill = _blend(color, T.C_CARD, .09 if T.DARK else .13) if not active else color
+            partial = row.get("partial")
+            edge = _blend(color, T.C_TEXT, .10)
+            # Partial periods need a visible dashed edge against the fill.
+            if partial:
+                fill = _blend(color, T.C_CARD, .54 if not active else .38)
+            pen = QPen(QColor(T.C_TEXT) if active else edge, 1.6 if active else 1.25 if partial else 1)
+            if partial:
                 pen.setDashPattern([3, 2])
             p.setPen(pen)
             p.setBrush(fill)
             p.drawEllipse(center, radius, radius)
             if active:
-                p.setPen(QPen(QColor("#D7DDE5"), 1))
+                p.setPen(QPen(_blend(color, T.C_CARD, .38), 1))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(center, max(6, radius) + 4, max(6, radius) + 4)
         if c._mean is not None:
             label = c._tr(f"本期记录平均 {c._mean:.1f}", f"Recorded average {c._mean:.1f}")
             label_width = max(p.fontMetrics().horizontalAdvance(text) for text in (f"本期记录平均 {c._mean:.1f}", f"Recorded average {c._mean:.1f}")) + 16
-            label_height = max(22, p.fontMetrics().height() + 8)
             plot = QRectF(left, top, width, height)
             visible_plot = plot.intersected(QRectF(self.visibleRegion().boundingRect()))
             if visible_plot.isEmpty():
                 visible_plot = plot
-            fallback = QRectF(visible_plot.right() - label_width, 3,
-                              label_width, label_height)
-            rect, outside = fallback, True
-            self._mean_label_rect, self._mean_label_fallback = rect, outside
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(T.C_CARD))
-            p.drawRoundedRect(rect, 4, 4)
-            p.setPen(QColor("#535D6B"))
-            p.drawText(rect.adjusted(8, 0, -8, 0),
-                       Qt.AlignmentFlag.AlignCenter, label)
+            rect = QRectF(visible_plot.right() - label_width, 2, label_width, 20)
+            self._mean_label_rect, self._mean_label_fallback = rect, True
+            p.setPen(QColor(T.C_TEXT2))
+            p.drawText(rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
         if not self._hits:
             p.setPen(QColor(T.C_TEXT2))
             p.drawText(QRectF(left, top, width, height), Qt.AlignmentFlag.AlignCenter,
                        c._tr("这个时间范围还没有记录", "No records in this time range"))
 
     def _hit(self, position):
-        candidates = [(math.hypot(position.x() - point.x(), position.y() - point.y()), index)
-                      for index, point, radius in self._hits
-                      if math.hypot(position.x() - point.x(), position.y() - point.y()) <= max(radius + 3, 8)]
-        return min(candidates)[1] if candidates else -1
+        px, py = position.x(), position.y()
+        best, nearest = -1, math.inf
+        for index, point, radius in self._hits:
+            dx = px - point.x()
+            reach = max(radius + 3, 8)
+            if abs(dx) > reach:
+                continue
+            dy = py - point.y()
+            distance = dx * dx + dy * dy
+            if distance <= reach * reach and distance < nearest:
+                best, nearest = index, distance
+        return best
 
     def mouseMoveEvent(self, event):
         index = self._hit(event.position())
         if index != self._hovered:
             self._hovered = index
             self.update()
-        self.setCursor(Qt.CursorShape.PointingHandCursor if index >= 0 and self.chart._grain != "hour" else Qt.CursorShape.ArrowCursor)
-        if index >= 0:
+            drill = index >= 0 and self.chart._grain != "hour" and self.chart._valid(self.chart._points[index])
+            self.setCursor(Qt.CursorShape.PointingHandCursor if drill else Qt.CursorShape.ArrowCursor)
             self.chart._show_detail(index)
-        else:
-            self.chart._show_detail()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
@@ -389,7 +433,7 @@ class _BubbleCanvas(QWidget):
                 self.chart._show_detail(index)
                 self.setFocus(Qt.FocusReason.MouseFocusReason)
                 self.update()
-                if self.chart._grain != "hour":
+                if self.chart._grain != "hour" and self.chart._valid(self.chart._points[index]):
                     self.chart._show_detail()
                     self.chart.periodClicked.emit(self.chart._points[index])
                 return
@@ -399,6 +443,8 @@ class _BubbleCanvas(QWidget):
         indexes = [index for index, _, _ in self._hits]
         key = event.key()
         if indexes and key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Home, Qt.Key.Key_End):
+            self._hovered = -1
+            self.unsetCursor()
             if key == Qt.Key.Key_Home:
                 self._selected = indexes[0]
             elif key == Qt.Key.Key_End:
@@ -415,7 +461,7 @@ class _BubbleCanvas(QWidget):
             event.accept()
             return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self._selected >= 0:
-            if self.chart._grain != "hour":
+            if self.chart._grain != "hour" and self.chart._valid(self.chart._points[self._selected]):
                 self.chart._show_detail()
                 self.chart.periodClicked.emit(self.chart._points[self._selected])
             event.accept()
@@ -451,35 +497,33 @@ class _BubbleLegend(QWidget):
         c = self.chart
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setFont(_font(10))
-        p.setPen(QPen(QColor(T.C_BORDER), 1))
-        p.drawLine(0, 0, self.width(), 0)
-        width = min(225, self.width() * .30)
-        gradient = QLinearGradient(0, 0, width, 0)
-        for index in range(25):
-            position = index / 24
-            gradient.setColorAt(position, _color(c._reference - 6 + position * 12, c._reference))
+        p.setFont(_font(12 if T.DARK and self.width() >= 740 else 11))
+        width = min(235, self.width() * .32)
+        gradient = _scale(0, width, c._reference)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(gradient)
-        p.drawRoundedRect(QRectF(0, 14, width, 8), 4, 4)
-        p.setPen(QColor(T.C_TEXT3))
-        p.drawText(QRectF(0, 24, width / 3, 18), c._tr(f"≤{c._reference-6:g} · 低频", f"≤{c._reference-6:g} · Lower"))
-        p.drawText(QRectF(width / 3, 24, width / 3, 18), Qt.AlignmentFlag.AlignCenter,
+        p.drawRoundedRect(QRectF(0, 11, width, 6), 3, 3)
+        p.setPen(QColor(T.C_TEXT2))
+        p.drawText(QRectF(0, 20, width * .43, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   c._tr(f"≤{c._reference-6:g} · 低频", f"≤{c._reference-6:g} · Lower"))
+        p.drawText(QRectF(width / 3, 20, width / 3, 18), Qt.AlignmentFlag.AlignCenter,
                    f"{c._reference:g}")
-        p.drawText(QRectF(width * 2 / 3, 24, width / 3, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        p.drawText(QRectF(width * .57, 20, width * .43, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    c._tr(f"≥{c._reference+6:g} · 高频", f"≥{c._reference+6:g} · Higher"))
-        xx = width + 28
         title = c._tr("面积＝记录时长", "Area = recorded time")
-        p.drawText(QRectF(xx, 13, 170, 20), title)
-        xx += max(p.fontMetrics().horizontalAdvance(text) for text in ("面积＝记录时长", "Area = recorded time")) + 17
+        labels = []
         for value in c._legend_values:
-            radius = c._radius(value)
-            p.setPen(QPen(QColor("#9B9B95"), 1))
-            p.setBrush(QColor("#F1F1EF"))
-            p.drawEllipse(QPointF(xx + radius, 22), radius, radius)
-            xx += radius * 2 + 5
             hours, minutes = divmod(int(value), 60)
             label = (f"{hours}h" + (f" {minutes}m" if minutes else "")) if hours else f"{minutes}m"
-            p.setPen(QColor(T.C_TEXT3))
-            p.drawText(QRectF(xx, 14, p.fontMetrics().horizontalAdvance(label) + 2, 20), label)
-            xx += p.fontMetrics().horizontalAdvance(label) + 19
+            labels.append((c._radius(value), label, p.fontMetrics().horizontalAdvance(label) + 2))
+        xx = self.width() - sum(2*r + 6 + size + 18 for r, _, size in labels) + 18
+        p.drawText(QRectF(width+18, 12, xx-width-36, 20),
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, title)
+        for radius, label, size in labels:
+            p.setPen(QPen(QColor(T.C_TEXT3), 1))
+            p.setBrush(QColor(T.C_SURFACE))
+            p.drawEllipse(QPointF(xx + radius, 22), radius, radius)
+            xx += radius * 2 + 6
+            p.setPen(QColor(T.C_TEXT2))
+            p.drawText(QRectF(xx, 12, size, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, label)
+            xx += size + 18

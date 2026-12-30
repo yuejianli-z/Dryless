@@ -18,13 +18,14 @@ import math
 import threading
 from collections import deque
 
-import cv2
+from datetime import datetime
+from uuid import uuid4
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QFrame, QStackedWidget, QGraphicsDropShadowEffect,
 )
 from PyQt6.QtCore import (
-    Qt, QTimer, QThread, pyqtSignal, QPoint, QRectF, QSize,
+    Qt, QTimer, QThread, QEvent, pyqtSignal, QPoint, QRectF, QSize,
 )
 from PyQt6.QtGui import (
     QColor, QFontDatabase, QFont, QImage, QPainter, QPen, QPainterPath,
@@ -32,9 +33,9 @@ from PyQt6.QtGui import (
 )
 
 import config
-from blink_detector import BlinkDetector
 from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
+from blink_motion import OpenEyeClock
 from live_metrics import BlinkWindows
 import history_store
 from i18n import t
@@ -106,12 +107,13 @@ def fnt(size, weight=400):
 # ═══════════════════════════════════════════════════════════════
 class DetectorWorker(QThread):
     captureReady = pyqtSignal()
-    frameReady = pyqtSignal(QImage)
+    frameReady = pyqtSignal()
     stats = pyqtSignal(dict)
     alertTriggered = pyqtSignal(int)  # level
     errorReported = pyqtSignal(str)
     alertErrorReported = pyqtSignal(str)
     minuteCommitted = pyqtSignal()    # 每完成一个分钟桶时触发，通知统计页刷新
+    historyError = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -119,7 +121,15 @@ class DetectorWorker(QThread):
         self._stop_requested = threading.Event()
         self._paused = False
         self._sound_enabled = config.SOUND_ENABLED
-        self._detector: BlinkDetector | None = None
+        self._detector = None
+        self._frame_lock = threading.Lock()
+        self._latest_frame = None
+        self._preview_enabled = False
+        self._preview_generation = 0
+        self._preview_pending = False
+        self._foreground = False
+        self._open_clock = OpenEyeClock()
+        self._reset_clock = threading.Event()
         self._alert: AlertManager | None = None
 
         self._minute_history = deque(maxlen=60)
@@ -128,38 +138,66 @@ class DetectorWorker(QThread):
         self._reminder_elapsed = 0.0
         self._last_alert_round_seen = -1
         self._microbreak = MicrobreakController()
-        self._blink_resume_at = None
 
-    def _update_reminders(self, face, blinked, no_blink, now):
+    def setPresentation(self, foreground, preview):
+        """Invalidate any in-flight preview on transitions, including fast hide/show."""
+        self._foreground = bool(foreground)
+        with self._frame_lock:
+            if self._preview_enabled != preview:
+                self._preview_generation += 1
+                self._preview_enabled = bool(preview)
+                self._latest_frame = None
+
+    def _publish_frame(self, frame, generation):
+        # The source is already BGR. Hand Qt a single owned copy and queue at
+        # most one notification, even if painting stalls for several seconds.
+        if not self._preview_enabled or generation != self._preview_generation:
+            return
+        h, w = frame.shape[:2]
+        img = QImage(frame.data, w, h, frame.strides[0], QImage.Format.Format_BGR888).copy()
+        with self._frame_lock:
+            if not self._preview_enabled or generation != self._preview_generation:
+                return
+            self._latest_frame = img
+            if self._preview_pending:
+                return
+            self._preview_pending = True
+        self.frameReady.emit()
+
+    def takeFrame(self):
+        with self._frame_lock:
+            image, self._latest_frame = self._latest_frame, None
+            self._preview_pending = False
+            return image
+
+    def _update_reminders(self, face, blinked, now, valid=None, eye_open=True):
+        # Keep detection, open-eye reminders and face presence independent.
+        valid = bool(face and (valid is None or valid))
+        reset = self._reset_clock.is_set()
+        if reset:
+            self._reset_clock.clear()
         micro = self._microbreak.update(face, now, self._paused)
-        if micro['started'] or micro['ended']:
-            self._blink_resume_at = now
+        transition = micro['started'] or micro['ended']
+        clock = self._open_clock
+        was_open = clock.running
+        blocked = self._paused or micro['active']
+        clock.sample(now, valid and not blocked, eye_open, blinked and not blocked,
+                     reset=reset or transition)
+        if clock.restarted:
             self._last_alert_round_seen = -1
             if self._alert:
+                self._alert.reset()
+        if self._alert:
+            # Stop an in-flight cue on the first closed or unreliable sample.
+            # Preserve the alert stage across a dropout to avoid replaying it.
+            if transition or (was_open and not clock.running) or (blinked and not blocked):
                 self._alert.stop()
-                self._alert.reset()
-                if micro['started']:
-                    self._alert.play_microbreak()
-        if blinked:
-            self._blink_resume_at = None
-            self._last_alert_round_seen = -1
-            if self._alert:
-                self._alert.reset()
-                if not micro['active']:
-                    self._alert.stop()
-        if self._paused or not face:
-            self._blink_resume_at = now
-            self._last_alert_round_seen = -1
-            if self._alert:
-                self._alert.reset()
-                if not micro['active']:
-                    self._alert.stop()
-        effective = no_blink
-        if self._blink_resume_at is not None:
-            effective = min(effective, max(0, now - self._blink_resume_at))
+            if micro['started'] and not (valid and not eye_open):
+                self._alert.play_microbreak()
+        effective = round(clock.elapsed, 9)
         self._reminder_elapsed = effective
         level = -1
-        if face and not self._paused and not micro['active']:
+        if clock.running and not blocked:
             if effective >= config.NO_BLINK_ALERT_SEC:
                 alert_round = int((effective - config.NO_BLINK_ALERT_SEC) // max(1, config.ALERT_INTERVAL_SEC))
                 level = min(2, alert_round)
@@ -169,6 +207,12 @@ class DetectorWorker(QThread):
             if self._alert:
                 self._alert.check_and_alert(effective)
         return level, micro
+
+    def _save_minute(self, session_id, minute, stamp):
+        history_store.append_minute_async(
+            minute.blinks, minute.index, stamp, minute.valid_seconds,
+            on_commit=self.minuteCommitted.emit, on_error=self.historyError.emit,
+            session_id=session_id)
 
     def request_stop(self):
         self._stop_requested.set()
@@ -183,6 +227,7 @@ class DetectorWorker(QThread):
 
     def setPaused(self, paused: bool):
         self._paused = bool(paused)
+        self._reset_clock.set()
         if self._alert:
             self._alert.enabled = self._sound_enabled and not self._paused
             if self._paused:
@@ -201,7 +246,31 @@ class DetectorWorker(QThread):
             if self._stop_requested.is_set():
                 return
             try:
+                from camera_access import CameraUnavailable, access_denied, camera_interfaces, open_capture
+                if access_denied():
+                    self.errorReported.emit("camera:denied")
+                    return
+                interfaces = camera_interfaces()
+                import cv2
+                from capture_policy import CapturePolicy, limit_opencv_threads
+                limit_opencv_threads()
+                def connect():
+                    return open_capture(cv2, config.CAMERA_INDEX, config.CAMERA_WIDTH,
+                                        config.CAMERA_HEIGHT, self._stop_requested, interfaces)
+                # Probe virtual sources before paying the model startup cost
+                # on machines with no physical capture interface.
+                if interfaces is False:
+                    cap, first_frame = connect()
+                if self._stop_requested.is_set():
+                    return
+                from blink_detector import BlinkDetector
+                if self._stop_requested.is_set():
+                    return
                 self._detector = BlinkDetector()
+            except CameraUnavailable as error:
+                if not self._stop_requested.is_set():
+                    self.errorReported.emit(str(error))
+                return
             except Exception as e:
                 self.errorReported.emit(t("err_detector", e=e))
                 return
@@ -214,81 +283,110 @@ class DetectorWorker(QThread):
 
             if self._stop_requested.is_set():
                 return
-            cap = cv2.VideoCapture(config.CAMERA_INDEX)
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
-            if not cap.isOpened():
-                self.errorReported.emit(t("err_camera", index=config.CAMERA_INDEX))
+            if cap is None:
+                cap, first_frame = connect()
+            if cap is None or self._stop_requested.is_set():
                 return
 
             self._running = not self._stop_requested.is_set() and not self.isInterruptionRequested()
             self._session_start = time.time()
-            windows = BlinkWindows(time.monotonic())
+            started = time.monotonic()
+            windows = BlinkWindows(started)
+            session_id = uuid4().hex
+            policy = CapturePolicy()
+            last_ui = last_preview = -math.inf
+            last_event = None
+            minute_counts = minute_exposure = ()
             frame_count = 0
             read_failures = 0
 
             while self._running and not self._stop_requested.is_set() and not self.isInterruptionRequested():
-                ok, frame = cap.read()
-                if not ok:
+                if first_frame is not None:
+                    ok, frame, first_frame = True, first_frame, None
+                else:
+                    try:
+                        ok, frame = cap.read()
+                    except (cv2.error, OSError):
+                        ok, frame = False, None
+                missing = not ok or frame is None or not frame.size or frame.ndim != 3 or frame.shape[2] != 3
+                if missing:
                     read_failures += 1
                     if read_failures >= 90:
-                        self.errorReported.emit(t("err_camera", index=config.CAMERA_INDEX))
+                        self.errorReported.emit("camera:denied" if access_denied() else "camera:disconnected")
                         break
-                    self.msleep(30)
+                else:
+                    read_failures = 0
+                    frame_count += 1
+                    if frame_count == 1:
+                        self.captureReady.emit()
+
+                sample_time = time.monotonic()
+                interval = max(1, config.PROCESS_EVERY_N_FRAMES)
+                generation = self._preview_generation
+                visible = self._preview_enabled
+                if not missing and not policy.should_detect(frame, frame_count, sample_time, interval,
+                                                            visible, self._detector):
                     continue
-                read_failures = 0
-                frame_count += 1
-                if frame_count == 1:
-                    self.captureReady.emit()
-
-                if frame_count % max(1, config.PROCESS_EVERY_N_FRAMES) == 0:
-                    frame, blinked, no_blink_sec, _ = self._detector.process_frame(frame)
-                    if self._stop_requested.is_set():
-                        break
-
-                    sample_time = time.monotonic()
-                    sample_valid = (self._detector.face_detected and self._detector._ratio is not None
-                                    and math.isfinite(self._detector._ratio))
-                    live = windows.sample(sample_time, sample_valid, blinked)
-                    level, micro = self._update_reminders(
-                        self._detector.face_detected, blinked, no_blink_sec, sample_time)
-                    for minute in live['completed']:
-                        from datetime import datetime, timedelta
-                        self._minute_history.append(float(minute.blinks))
-                        self._minute_valid_history.append(minute.valid_seconds)
-                        # Keep the legacy saved-minute schema; live exposure is separate.
-                        stamp = datetime.fromtimestamp(self._session_start) + timedelta(minutes=minute.index+1)
-                        history_store.append_minute(minute.blinks, minute.index, stamp.strftime("%H:%M"))
-                        self.minuteCommitted.emit()
-
+                draw = not missing and visible and sample_time - last_preview >= 0.060
+                if missing:
+                    self._detector.tracking_lost(sample_time)
+                    blinked = False
+                else:
+                    frame, blinked, _, _ = self._detector.process_frame(
+                        frame, now=sample_time, draw=draw)
+                if self._stop_requested.is_set():
+                    break
+                face = self._detector.face_detected
+                if not missing:
+                    policy.observed(sample_time, frame, face, visible)
+                valid = self._detector.measurement_valid and face
+                eye_open = self._detector._is_open
+                live = windows.sample(sample_time, valid, blinked)
+                level, micro = self._update_reminders(
+                    face, blinked, sample_time, valid, eye_open)
+                for minute in live['completed']:
+                    self._minute_history.append(float(minute.blinks))
+                    self._minute_valid_history.append(minute.valid_seconds)
+                    stamp = datetime.fromtimestamp(self._session_start + minute.index * 60)
+                    self._save_minute(session_id, minute, stamp)
+                if live['completed']:
+                    minute_counts = tuple(self._minute_history)
+                    minute_exposure = tuple(self._minute_valid_history)
+                if draw:
+                    self._publish_frame(frame, generation)
+                    last_preview = sample_time
+                event = (face, valid, level, micro["active"], self._paused, self._foreground,
+                         self._open_clock.resting)
+                if (event != last_event or live['completed']
+                        or sample_time - last_ui >= (0.10 if self._foreground else 1.0)):
+                    last_event = event
+                    last_ui = sample_time
                     self.stats.emit({
                         "paused": self._paused,
                         "microbreak_active": micro["active"],
                         "microbreak_remaining": micro["remaining_seconds"],
-                        "face": self._detector.face_detected,
-                        "eye_open": self._detector._is_open,
-                        "eye_ratio": float(self._detector._ratio) if self._detector._ratio is not None else None,
+                        "face": face,
+                        "measurement_valid": valid,
+                        "sample_hz": policy.sample_hz,
+                        "calibrating": self._detector.calibrating,
+                        "eye_open": eye_open,
+                        "eye_ratio": float(self._detector._ratio) if valid else None,
                         "rate": live["rate"],
                         "rolling_rate": live["rate"],
                         "rolling_valid_seconds": live["valid_seconds"],
                         "rolling_blinks": live["blinks"],
-                        "reminder_elapsed": float(self._reminder_elapsed),
+                        "reminder_elapsed": self._reminder_elapsed,
                         "microbreak_presence": micro["presence_seconds"],
-                        "no_blink": float(no_blink_sec),
+                        "resting": self._open_clock.resting,
+                        "no_blink": self._reminder_elapsed,
                         "total": int(self._detector.blink_count),
                         "alert_level": level,
-                        "session_sec": int(time.time() - self._session_start),
-                        "minute_history": list(self._minute_history),
-                        "minute_valid_seconds": list(self._minute_valid_history),
+                        "session_sec": int(sample_time - started),
+                        "minute_history": minute_counts,
+                        "minute_valid_seconds": minute_exposure,
                     })
-
-                if frame_count % 3 == 0:
-                    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                    h, w, _ = rgb.shape
-                    img = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-                    self.frameReady.emit(img)
-
-                self.msleep(10)
+                if missing:
+                    self.msleep(30)
 
         except Exception as error:
             if not self._stop_requested.is_set():
@@ -301,6 +399,9 @@ class DetectorWorker(QThread):
                 self._alert.stop()
             if self._detector:
                 self._detector.release()
+                self._detector = None
+            # Keep callbacks alive until this session's final write completes.
+            history_store.shutdown()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -318,6 +419,9 @@ class DrylessApp(QMainWindow):
     def __init__(self, start_worker=True):
         super().__init__()
         install_no_hover_popups()
+        app = QApplication.instance()
+        T.set_appearance(config.THEME_MODE, app)
+        app.styleHints().colorSchemeChanged.connect(self._system_theme_changed)
         self.setWindowTitle("Dryless")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window
@@ -389,18 +493,23 @@ class DrylessApp(QMainWindow):
 
         self.monitor = MonitorScreen()
         self.stats = StatsScreen()
+        self.sidebar.bindStarPrompt(self.stats, self.monitor)
         self.settings = SettingsScreen()
+        self.settings.updates.availabilityChanged.connect(self.sidebar._buttons['settings'].setUpdateAvailable)
+        self.settings._project_link.clicked.connect(self.sidebar._star_prompt.dismiss)
         self.titlebar.setSoundControl(self.monitor._sound_button)
         for page in (self.monitor, self.stats, self.settings):
             self.titlebar.setPageHeader(page.page_header)
         self.titlebar.setPageHeader(self.monitor.page_header)
         self.settings.soundToggled.connect(self._on_sound_from_settings)
         self.settings.languageChanged.connect(self._on_language_changed)
+        self.settings.themeChanged.connect(self._apply_theme)
         self.titlebar.languageChanged.connect(self._on_language_changed)
         self.monitor.statusChanged.connect(self.sidebar.setStatus)
         self.monitor._render_state()
         self.monitor.pauseToggled.connect(self.setPaused)
         self.monitor.previewToggled.connect(self.setPreviewVisible)
+        self.monitor.retryCamera.connect(self.titlebar._camera_btn.click)
         self.monitor.soundToggled.connect(self._on_sound)
         self.monitor.settingsRequested.connect(lambda: self._on_nav("settings"))
         self.monitor.statisticsRequested.connect(lambda: self._on_nav("stats"))
@@ -432,10 +541,10 @@ class DrylessApp(QMainWindow):
         self.titlebar.cameraToggled.connect(self.toggleCamera)
         self._paused = False
         self._closing = False
-        self.sidebar.setStatus("waiting", t("status_waiting"))
         self._on_sound(config.SOUND_ENABLED)
         self.monitor.setPreviewVisible(config.SHOW_PREVIEW_ON_START)
         self._set_camera_state("off")
+        self.sidebar.setStatus(self.monitor._status_key, self.monitor._status_lbl.text())
         apply_window_shape(self, T.R_WINDOW)
         if start_worker and config.CAMERA_ENABLED_ON_START:
             QTimer.singleShot(300, self._start_worker)
@@ -452,17 +561,92 @@ class DrylessApp(QMainWindow):
         def forward(callback):
             return lambda *args: callback(*args) if worker is self.worker and self._accept_camera else None
         worker.captureReady.connect(forward(lambda: self._set_camera_state("running")))
-        worker.frameReady.connect(forward(self._on_frame))
+        worker.frameReady.connect(forward(lambda: self._receive_frame(worker)))
         worker.stats.connect(forward(self._on_stats))
         worker.alertTriggered.connect(forward(self.monitor.on_alert_triggered))
         worker.errorReported.connect(forward(self._camera_error))
         worker.alertErrorReported.connect(forward(self._on_alert_error))
-        worker.minuteCommitted.connect(self.stats.update_stats)
+        worker.minuteCommitted.connect(self._refresh_visible_stats)
+        worker.historyError.connect(self._on_history_error)
         worker.finished.connect(lambda: self._camera_finished(worker))
         return worker
 
+    def _on_history_error(self, _message):
+        self.stats.report_write_error()
+
+    def _refresh_visible_stats(self):
+        if self.stats.isVisible() and not self.isMinimized():
+            self.stats.update_stats()
+        else:
+            self._stats_dirty = True
+
+    def _sync_presentation(self):
+        if not hasattr(self, "worker"):
+            return
+        visible = self.isVisible() and not self.isMinimized()
+        foreground = visible and self.stack.currentIndex() == 0
+        preview = (foreground and self._camera_state in ("starting", "running")
+                   and self.monitor._preview_visible)
+        self.worker.setPresentation(foreground, preview)
+        if not preview and self.monitor.camera._frame is not None:
+            self.monitor.camera.setFrame(None)
+        if visible and self.stack.currentIndex() == 1 and getattr(self, "_stats_dirty", False):
+            self._stats_dirty = False
+            self.stats.update_stats()
+
+    def _receive_frame(self, worker):
+        frame = worker.takeFrame()
+        if frame is not None and self._camera_state == "running" and self.monitor._preview_visible:
+            self._on_frame(frame)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_presentation()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sync_presentation()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_presentation()
+
+    def _system_theme_changed(self, scheme):
+        if config.THEME_MODE == "system":
+            self._apply_theme("system")
+
+    def _apply_theme(self, mode):
+        if mode not in ("light", "dark", "system"):
+            return
+        if mode != config.THEME_MODE:
+            config.THEME_MODE = mode
+            config.save_config()
+        from widgets.soft_icon import icon
+        self.setUpdatesEnabled(False)
+        try:
+            changed = T.set_appearance(mode, QApplication.instance(), self)
+            self.settings._refresh_choices()
+            if not changed:
+                return
+            self.sidebar.retranslate()
+            self.sidebar._project_button.setIcon(icon("github", 18))
+            self.titlebar._lang_btn.setIcon(icon("globe", 16))
+            for button, kind in zip(self.settings._tabs, ("bell", "camera", "settings")):
+                button.setIcon(icon(kind, 16))
+            self.settings._project_link.setIcon(icon("github", 16))
+            self.settings._feedback_link.setIcon(icon("feedback", 16))
+            self.monitor._refresh_controls()
+            self._set_camera_state(self._camera_state)
+            self.alert_strip.setState(self.alert_strip._level, self.alert_strip._secs)
+        finally:
+            self.setUpdatesEnabled(True)
+
     def _set_camera_state(self, state):
         self._camera_state = state
+        if state != "running":
+            self.settings.setSampleRate(None)
+        self._sync_presentation()
         from widgets.soft_icon import set_camera_active, icon as state_icon
         set_camera_active(state == 'running')
         self.sidebar._buttons['monitor']._refresh()
@@ -518,6 +702,7 @@ class DrylessApp(QMainWindow):
         self._set_camera_state("error")
         self.titlebar._camera_btn.setEnabled(False)
         self._on_error(message)
+        self.monitor._preview_button.setEnabled(False)
         self.worker.request_stop()
 
     def _camera_finished(self, worker):
@@ -528,6 +713,9 @@ class DrylessApp(QMainWindow):
             self._set_camera_state("off")
         else:
             self.titlebar.setCameraState("error")
+            self.monitor._preview_button.setEnabled(True)
+        from widgets.soft_icon import clear_artwork
+        clear_artwork()
         self.cameraStateChanged.emit(self._camera_state)
 
     def requestQuit(self):
@@ -550,6 +738,7 @@ class DrylessApp(QMainWindow):
             self.trayHidden.emit()
             return
         self._closing = True
+        self.settings.updates.checker.shutdown()
         self._accept_camera = False
         AUDIO.stop()
         try:
@@ -559,6 +748,9 @@ class DrylessApp(QMainWindow):
                 return
         except Exception as ex:
             print(f"[ui] Failed to stop detector thread: {ex}", file=sys.stderr)
+        history_store.shutdown()
+        from widgets.soft_icon import clear_artwork
+        clear_artwork()
         super().closeEvent(e)
         if self._quit_requested:
             QApplication.instance().quit()
@@ -595,11 +787,15 @@ class DrylessApp(QMainWindow):
         }
         self.sidebar.setActive(name)
         if name == "stats":
+            self._stats_dirty = False
             self.stats.update_stats()
         if name == "settings":
+            if self.settings.updates.release:
+                self.settings._show_tab(1)
             self.settings.retranslate()
         self.titlebar.setPageHeader({"monitor": self.monitor, "stats": self.stats, "settings": self.settings}[name].page_header)
         self.stack.setCurrentIndex({"monitor": 0, "stats": 1, "settings": 2}[name])
+        self._sync_presentation()
 
     def _on_sound(self, v):
         changed = config.SOUND_ENABLED != bool(v)
@@ -629,6 +825,7 @@ class DrylessApp(QMainWindow):
         config.SHOW_PREVIEW_ON_START = bool(visible)
         config.save_config()
         self.monitor.setPreviewVisible(visible)
+        self._sync_presentation()
 
     def _on_language_changed(self):
         """Retranslate all UI components when language switches."""
@@ -654,20 +851,19 @@ class DrylessApp(QMainWindow):
 
     def _on_stats(self, s: dict):
         level = s["alert_level"]
-        self.titlebar.setRate(s["rate"])
-        self.monitor.camera.setStatus(s["face"], s["eye_open"])
+        self.settings.setSampleRate(s.get("sample_hz"))
+        if self.worker._preview_enabled:
+            self.monitor.camera.setStatus(s["face"], s["eye_open"])
 
-        if self._dismissed_until_blink and s["no_blink"] < 1.0:
+        if self._dismissed_until_blink and s["no_blink"] < 1.0 and s.get("measurement_valid", True):
             self._dismissed_until_blink = False
-        effective_level = -1 if (self._dismissed_until_blink or self._paused or s.get("microbreak_active") or not s["face"] or s.get("eye_ratio") is None) else level
-        self.titlebar.setAlert(effective_level)
+        effective_level = -1 if (self._dismissed_until_blink or self._paused or s.get("microbreak_active") or not s["face"] or not s.get("eye_open", True) or not s.get("measurement_valid", True) or s.get("eye_ratio") is None) else level
         self.alert_strip.setState(effective_level, s["no_blink"])
 
         # 让 monitor 使用"显示用"级别
-        s2 = dict(s)
-        s2["alert_level"] = effective_level
-        s2["paused"] = self._paused
-        self.monitor.update_state(s2)
+        if effective_level != level or s.get("paused") != self._paused:
+            s = dict(s, alert_level=effective_level, paused=self._paused)
+        self.monitor.update_state(s)
 
     def _on_alert_error(self, msg: str):
         print(f"[ALERT ERROR] {msg}", file=sys.stderr)

@@ -4,25 +4,36 @@ from pathlib import Path
 import sys
 import weakref
 
-_CAMERA_ACTIVE = False
-_LIVE_ICONS = weakref.WeakSet()
-
-def set_camera_active(active):
-    global _CAMERA_ACTIVE
-    _CAMERA_ACTIVE = bool(active)
-    for widget in list(_LIVE_ICONS):
-        widget.update()
-
-
-from PyQt6.QtCore import Qt, QRectF, QSize
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QRectF, QTimer
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QWidget
 import theme as T
 
+_CAMERA_ACTIVE = False
+_ICON_THEME = T.APPEARANCE
+_LIVE_ICONS = weakref.WeakSet()
 
-@lru_cache(maxsize=32)
-def _brand_eye_pixmap(color, pixel_size, closed=False):
-    """Tint the existing logo at paint time; retain its alpha and white details."""
+
+def set_camera_active(active):
+    global _CAMERA_ACTIVE, _ICON_THEME
+    active = bool(active)
+    theme_changed = _ICON_THEME != T.APPEARANCE
+    if active == _CAMERA_ACTIVE and not theme_changed:
+        return
+    _CAMERA_ACTIVE, _ICON_THEME = active, T.APPEARANCE
+    for widget in tuple(_LIVE_ICONS):
+        # Qt may destroy a child while its Python wrapper is still referenced.
+        if sip.isdeleted(widget):
+            _LIVE_ICONS.discard(widget)
+        # The care-tip carousel can change a widget's glyph between updates.
+        elif theme_changed or widget._name in ('brand_eye', 'eye'):
+            widget.update()
+
+
+@lru_cache(maxsize=2)
+def _tinted_eye(color, closed):
+    """Share the full-size artwork briefly while rendering multiple icon sizes."""
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
     source = QImage(str(base / 'assets' / 'icons' / ('eye-closed-source.png' if closed else 'desktop-eye-transparent.png')))
     if closed and not source.isNull():
@@ -33,7 +44,7 @@ def _brand_eye_pixmap(color, pixel_size, closed=False):
         ink.fill(Qt.GlobalColor.black); ink.setAlphaChannel(mask)
         source = ink
     if source.isNull():
-        return QPixmap()
+        return source
     tinted = source.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     painter = QPainter(tinted)
     # Screen maps black ink to the brand color while leaving white highlights white.
@@ -43,6 +54,21 @@ def _brand_eye_pixmap(color, pixel_size, closed=False):
     painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
     painter.drawImage(0, 0, source)
     painter.end()
+    # Keep only the scaled pixmaps after the initial burst of paint events.
+    QTimer.singleShot(1000, _tinted_eye.cache_clear)
+    return tinted
+
+
+def clear_artwork():
+    """Release the large tinted sources but keep the small rendered icons."""
+    _tinted_eye.cache_clear()
+
+
+@lru_cache(maxsize=32)
+def _brand_eye_pixmap(color, pixel_size, closed=False):
+    tinted = _tinted_eye(color, closed)
+    if tinted.isNull():
+        return QPixmap()
     # Pre-filter the large source at device resolution to avoid sparse sampling.
     scaled = tinted.scaled(pixel_size, pixel_size, Qt.AspectRatioMode.KeepAspectRatio,
                            Qt.TransformationMode.SmoothTransformation)
@@ -53,7 +79,7 @@ def _glyph(p, name):
     off = name in ('camera_off', 'sound_off')
     if off:
         name = name.removesuffix('_off')
-    pen = QPen(QColor('#78977E' if name in ('camera', 'sound') else T.ICON_FG), 1.5)
+    pen = QPen(QColor(T.TOOL_GLYPH if name in ('camera', 'sound') else T.ICON_FG), 1.5)
     pen.setCapStyle(Qt.PenCapStyle.RoundCap)
     pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
@@ -62,13 +88,13 @@ def _glyph(p, name):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         pixel_size = max(1, round(20 * abs(p.deviceTransform().m11())))
         closed = name == 'eye_closed' or (name != 'eye_open' and not _CAMERA_ACTIVE)
-        pix = _brand_eye_pixmap(T.BRAND, pixel_size, closed)
+        pix = _brand_eye_pixmap(T.eye_ink(closed), pixel_size, closed)
         p.drawPixmap(QRectF(0, 0, 20, 20), pix, QRectF(pix.rect()))
     elif name == 'github':
         from PyQt6.QtSvg import QSvgRenderer
         base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
         svg = (base / 'assets/icons/github-mark.svg').read_bytes()
-        svg = svg.replace(b'<svg ', b'<svg fill="#78977E" ')
+        svg = svg.replace(b'<svg ', f'<svg fill="{T.TOOL_GLYPH}" '.encode('ascii'))
         QSvgRenderer(svg).render(p, QRectF(1, 1, 18, 18))
     elif name == 'feedback':
         path = QPainterPath();path.moveTo(4, 3);path.lineTo(16, 3)
@@ -119,7 +145,7 @@ def _glyph(p, name):
             p.setBrush(QColor(T.ICON_BG));p.drawEllipse(QRectF(x-2,y-2,4,4));p.setBrush(Qt.BrushStyle.NoBrush)
     if off:
         # Same recognizable camera/speaker silhouette, with a muted red slash.
-        slash = QPen(QColor('#B56E67'), 1.8)
+        slash = QPen(QColor(T.SLASH), 1.8)
         slash.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(slash)
         p.drawLine(3, 3, 17, 17)
@@ -141,13 +167,14 @@ def icon(name, size=16, tile=False):
 
 
 class SoftIcon(QWidget):
-    def __init__(self, name, size=26, glyph_size=15, parent=None):
+    def __init__(self, name, size=26, glyph_size=15, parent=None, *, tile=True):
         super().__init__(parent)
         self._name=name;self._size=size;self._glyph_size=glyph_size
+        self._tile = tile
         _LIVE_ICONS.add(self)
         self.setFixedSize(size,size)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAccessibleName('')
 
     def paintEvent(self, event):
-        p=QPainter(self);_paint(p,self._name,self._size,self._glyph_size,True)
+        p=QPainter(self);_paint(p,self._name,self._size,self._glyph_size,self._tile)

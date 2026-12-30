@@ -1,6 +1,7 @@
 """Read-only aggregation of saved blink-minute records.
 
-An entry represents one *saved minute*, not verified active monitoring time.
+New records carry measured valid seconds. Only older records without exposure
+retain the historical unit of one saved minute.
 No application configuration is imported and no history file is changed here.
 Public date ranges include both start and end; bucket datetimes use exclusive
 ends. Empty buckets have no total/average, whereas recorded zeroes remain zero.
@@ -9,6 +10,8 @@ ends. Empty buckets have no total/average, whereas recorded zeroes remain zero.
 import math
 import re
 from datetime import date, datetime, time, timedelta
+
+from live_metrics import MIN_VALID_SECONDS
 
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z", re.ASCII)
@@ -66,7 +69,13 @@ def normalize_history(raw):
             valid = isinstance(value, int) and not isinstance(value, bool) and value >= 0
             if isinstance(value, float):
                 valid = math.isfinite(value) and value >= 0 and value.is_integer()
-            if not valid:
+            seconds = entry.get("valid_seconds") if isinstance(entry, dict) else None
+            if seconds is not None and (type(seconds) not in (int, float)
+                                        or not 0 <= seconds <= 60):
+                skipped += 1
+                continue
+            missing = seconds is not None and seconds < MIN_VALID_SECONDS
+            if not valid and not (missing and value is None):
                 skipped += 1
                 continue
             clock = entry.get("time", "")
@@ -74,7 +83,8 @@ def normalize_history(raw):
                 "record_index": index,
                 "minute": _clean_metadata(entry.get("minute", "")),
                 "time": clock if isinstance(clock, str) else "",
-                "blinks": int(value),
+                "blinks": None if missing else int(value),
+                **({"valid_seconds": float(seconds)} if seconds is not None else {}),
             })
         days[current] = records
     return dict(sorted(days.items())), skipped
@@ -122,7 +132,19 @@ def _new_point(start, end, natural_start, partial, calendar_days):
     return {"start": start, "end": end, "period_start": natural_start,
             "partial": partial, "minutes": 0, "total": None,
             "average": None, "recorded_days": 0,
-            "calendar_days": calendar_days}
+            "calendar_days": calendar_days, "missing": 0}
+
+
+def exposure_minutes(record):
+    """Minutes for a raw record or for an already grouped day/hour row."""
+    if record.get("blinks") is None:
+        return 0
+    if "minutes" in record:
+        return record["minutes"]
+    seconds = record.get("valid_seconds")
+    if seconds is None:
+        return 1
+    return seconds / 60 if MIN_VALID_SECONDS <= seconds <= 60 else 0
 
 
 def aggregate_periods(days, start, end, grain):
@@ -178,13 +200,17 @@ def aggregate_periods(days, start, end, grain):
                 clock = record.get("time", "")
                 match = _CLOCK.fullmatch(clock) if isinstance(clock, str) else None
                 if match is None:
-                    unplaced += 1
+                    unplaced += record.get("records", 1)
                     continue
                 key = int(match.group(1))
             else:
                 key = _period_date(current, grain)
             point = lookup[key]
-            point["minutes"] += 1
+            duration = exposure_minutes(record)
+            point["missing"] += record.get("missing", int(not duration))
+            if not duration:
+                continue
+            point["minutes"] += duration
             point["total"] = (point["total"] or 0) + record["blinks"]
             recorded_dates.setdefault(key, set()).add(current)
     for key, point in lookup.items():

@@ -132,6 +132,12 @@ try:
     check('explicit menu still selects', triggered == [True])
 
     window._on_nav('stats')
+    # Wait for the actual asynchronous query before installing test points.
+    for _ in range(100):
+        if window.stats._pending is None:
+            break
+        QTest.qWait(20)
+    assert window.stats._pending is None
     chart = window.stats._chart
     start = datetime(2026, 9, 1)
     points = [dict(start=start + timedelta(days=i), end=start + timedelta(days=i+1),
@@ -174,6 +180,9 @@ try:
     check('camera error remains accessible', window.monitor.camera.accessibleDescription() == 'Camera unavailable')
 finally:
     window.requestQuit()
+    window.deleteLater()
+    from PyQt6.QtCore import QCoreApplication
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     profile.cleanup()
 

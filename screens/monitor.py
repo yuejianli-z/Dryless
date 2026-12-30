@@ -33,11 +33,11 @@ def _font(size=13, bold=False, weight=None):
     return font
 
 
-def _label(size=13, color=T.C_TEXT, bold=False, wrap=False, weight=None):
+def _label(size=13, color=None, bold=False, wrap=False, weight=None):
     label = QLabel()
     label.setFont(_font(size, bold, weight))
     label.setWordWrap(wrap)
-    label.setStyleSheet(f"color:{color};background:transparent;border:none;")
+    label.setStyleSheet(f"color:{color or T.C_TEXT};background:transparent;border:none;")
     return label
 
 
@@ -47,12 +47,12 @@ def _button(primary=False):
     button.setMinimumHeight(34)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setStyleSheet(
-        f"QPushButton{{background:{T.BRAND_MID if primary else T.C_CARD};"
-        f"color:{'#FFFFFF' if primary else T.C_TEXT};border:1px solid "
-        f"{T.BRAND_MID if primary else T.C_BORDER};border-radius:8px;padding:5px 10px;}}"
-        f"QPushButton:hover{{background:{T.BRAND_HOVER if primary else T.C_BG};}}"
+        f"QPushButton{{background:{T.BRAND_MID if primary else T.C_SURFACE};"
+        f"color:{T.C_BG if primary else T.BRAND};border:1px solid "
+        f"{T.BRAND_MID if primary else 'transparent'};border-radius:8px;padding:5px 10px;}}"
+        f"QPushButton:hover{{background:{T.BRAND_HOVER if primary else T.BRAND_SOFT};}}"
         f"QPushButton:focus{{border-color:{T.CONTROL_FOCUS};}}"
-        f"QPushButton:disabled{{background:{T.C_SURFACE};color:{T.C_TEXT3};border-color:{T.C_BORDER};}}"
+        f"QPushButton:disabled{{background:{T.C_SURFACE};color:{T.C_TEXT3};border-color:transparent;}}"
     )
     return button
 
@@ -82,10 +82,11 @@ class _WindowCombo(StyledComboBox):
 
 class _CameraHero(QWidget):
     """Fit the camera column to the source, with the status beside its real edge."""
-    def bind(self, column, heading):
+    def bind(self, column, heading, tips, ratio):
         self._column = column
         self._heading = heading
-        self._ratio = 4 / 3
+        self._tips = tips
+        self._ratio = ratio
         QTimer.singleShot(0, self._reflow)
 
     def setAspectRatio(self, ratio):
@@ -101,15 +102,19 @@ class _CameraHero(QWidget):
         if not hasattr(self, '_column'):
             return
         margins = self.layout().contentsMargins()
-        image_height = max(1, self.height() - margins.top() - margins.bottom() - self._heading.height() - 8 - 32)
-        available = self.width() - margins.left() - margins.right() - 24
-        width = max(1, min(round(image_height * self._ratio) + 32, int(available * .56), available - 408))
+        image_height = max(1, self.height() - margins.top() - margins.bottom()
+                           - self._tips.height() - self._column.layout().spacing()
+                           - self._heading.height() - 8 - 32)
+        available = self.width() - margins.left() - margins.right() - self.layout().spacing()
+        width = max(1, min(max(round(image_height * self._ratio) + 32, int(available * .45)),
+                           int(available * .60), available - 408))
         if self._column.width() != width or self._column.minimumWidth() != width:
             self._column.setFixedWidth(width)
 
 
 class MonitorScreen(QWidget):
     statusChanged = pyqtSignal(str, str)
+    retryCamera = pyqtSignal()
     previewToggled = pyqtSignal(bool)
     pauseToggled = pyqtSignal(bool)
     soundToggled = pyqtSignal(bool)
@@ -123,6 +128,8 @@ class MonitorScreen(QWidget):
         self._sound_enabled = bool(config.SOUND_ENABLED)
         self._camera_state = "off"
         self._last_state = None
+        self._live_samples = []
+        self._history_key = None
         self._error = None
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
@@ -130,7 +137,7 @@ class MonitorScreen(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(18)
+        root.setSpacing(16)
         self.page_header = QWidget(self)
         self.page_header.setFixedHeight(36)
         header = QHBoxLayout(self.page_header)
@@ -148,12 +155,16 @@ class MonitorScreen(QWidget):
         hero.setStyleSheet(f"QWidget#MonitorHero{{background:transparent;border:none;}}")
         hero_layout = QHBoxLayout(hero)
         hero_layout.setContentsMargins(0, 0, 0, 0)
-        hero_layout.setSpacing(24)
+        hero_layout.setSpacing(16)
         camera_column = QWidget()
-        camera_column.setObjectName("CameraPanel")
-        camera_column.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        camera_column.setStyleSheet(f"QWidget#CameraPanel{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}")
-        camera_layout = QVBoxLayout(camera_column)
+        left_layout = QVBoxLayout(camera_column)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(16)
+        camera_panel = QWidget()
+        camera_panel.setObjectName("CameraPanel")
+        camera_panel.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        camera_panel.setStyleSheet(f"QWidget#CameraPanel{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}")
+        camera_layout = QVBoxLayout(camera_panel)
         camera_layout.setContentsMargins(16, 16, 16, 16)
         camera_layout.setSpacing(8)
         camera_header = QWidget()
@@ -176,23 +187,30 @@ class MonitorScreen(QWidget):
         self._camera_stack.addWidget(self.camera)
         hidden = QFrame()
         hidden.setObjectName('HiddenCamera')
-        hidden.setStyleSheet(f'QFrame#HiddenCamera{{background:{T.S_BG};border:1px solid {T.C_BORDER};border-radius:10px;}}')
+        hidden.setStyleSheet(f'QFrame#HiddenCamera{{background:{T.C_SURFACE};border:none;border-radius:12px;}}')
         hidden_layout = QVBoxLayout(hidden)
         self._preview_hidden_title = _label(15, T.C_TEXT, True)
         self._preview_hidden_text = _label(T.TYPE_CAPTION, T.C_TEXT2, wrap=True)
         for label in (self._preview_hidden_title, self._preview_hidden_text):
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hidden_layout.addStretch()
+        hidden_layout.setSpacing(6)
+        self._preview_glyph = SoftIcon('eye', size=64, glyph_size=54, tile=False)
+        hidden_layout.addWidget(self._preview_glyph, 0, Qt.AlignmentFlag.AlignHCenter)
         hidden_layout.addWidget(self._preview_hidden_title)
         hidden_layout.addWidget(self._preview_hidden_text)
         hidden_layout.addStretch()
         self._camera_stack.addWidget(hidden)
-        self._camera_host = AspectRatioHost(self._camera_stack)
+        ratio = self.camera.frameAspectRatio()
+        self._camera_host = AspectRatioHost(self._camera_stack, ratio=ratio, alignment=Qt.AlignmentFlag.AlignCenter)
         self.camera.frameAspectRatioChanged.connect(self._camera_host.setAspectRatio)
         self.camera.frameAspectRatioChanged.connect(hero.setAspectRatio)
         camera_layout.addWidget(self._camera_host, 1)
+        self.tips = CareTips()
+        left_layout.addWidget(camera_panel, 1)
+        left_layout.addWidget(self.tips)
         hero_layout.addWidget(camera_column)
-        hero.bind(camera_column, camera_header)
+        hero.bind(camera_column, camera_header, self.tips, ratio)
 
         self._state_section = QWidget()
         self._state_section.setObjectName("StatePanel")
@@ -200,9 +218,9 @@ class MonitorScreen(QWidget):
         self._state_section.setStyleSheet(f"QWidget#StatePanel{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}")
         self._state_section.setMinimumWidth(408)
         state_layout = QVBoxLayout(self._state_section)
-        state_layout.setContentsMargins(14, 12, 14, 12)
+        state_layout.setContentsMargins(18, 16, 18, 16)
         state_layout.setSpacing(5)
-        self._status_lbl = _label(19, T.C_TEXT, True)
+        self._status_lbl = _label(17, T.C_TEXT, True)
         self._status_lbl.setWordWrap(False)
         self._status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         status_header = QWidget()
@@ -218,7 +236,7 @@ class MonitorScreen(QWidget):
         self._pause_button.clicked.connect(self._toggle_pause)
         status_row.addWidget(self._pause_button)
         state_layout.addWidget(status_header)
-        self._message_body = _label(T.TYPE_BODY, T.C_TEXT2, wrap=True)
+        self._message_body = _label(T.TYPE_CAPTION, T.C_TEXT2, wrap=True)
         state_layout.addWidget(self._message_body)
         self.metrics = MonitorMetrics()
         state_layout.addWidget(self.metrics, 1)
@@ -227,14 +245,7 @@ class MonitorScreen(QWidget):
         self._sound_button.setCheckable(True)
         self._sound_button.clicked.connect(self._toggle_sound)
         self._sound_button.hide()
-        self.tips = CareTips()
-        right_column = QWidget()
-        right_layout = QVBoxLayout(right_column)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(12)
-        right_layout.addWidget(self._state_section, 1)
-        right_layout.addWidget(self.tips)
-        hero_layout.addWidget(right_column, 1)
+        hero_layout.addWidget(self._state_section, 1)
         root.addWidget(hero, 4)
 
         recent = QWidget()
@@ -250,8 +261,9 @@ class MonitorScreen(QWidget):
         trend_heading.addWidget(SoftIcon("activity",size=24,glyph_size=15))
         self._trend_title = _label(T.TYPE_SECTION, T.C_TEXT, True)
         trend_heading.addWidget(self._trend_title)
-        trend_heading.addSpacing(16)
-        self._frequency_value = _label(20, T.C_TEXT, weight=500)
+        trend_heading.addSpacing(4)
+        self._frequency_value = _label(17, T.BRAND, weight=600)
+        self._frequency_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._frequency_unit = _label(T.TYPE_CAPTION, T.C_TEXT2)
         for label in (self._frequency_value, self._frequency_unit):
             trend_heading.addWidget(label)
@@ -261,7 +273,8 @@ class MonitorScreen(QWidget):
         self._window_combo.setFont(_font(T.TYPE_CONTROL))
         self._window_combo.setFixedSize(138, 32)
         self._window_combo.setStyleSheet(
-            f'QComboBox{{background:{T.C_CARD};color:{T.C_TEXT};border:1px solid {T.C_BORDER};border-radius:8px;padding:4px 8px;}}'
+            f'QComboBox{{background:{T.C_SURFACE};color:{T.C_TEXT2};border:1px solid transparent;border-radius:8px;padding:4px 8px;}}'
+            f'QComboBox:hover{{background:{T.BRAND_SOFT};}}QComboBox:focus{{border-color:{T.CONTROL_FOCUS};}}'
             'QComboBox::drop-down{border:none;width:23px;}QComboBox::down-arrow{image:none;}'
             f'QComboBox QAbstractItemView{{background:{T.C_CARD};color:{T.C_TEXT};selection-background-color:{T.BRAND_SOFT};}}')
         self._window_combo.currentIndexChanged.connect(self._change_window)
@@ -321,7 +334,7 @@ class MonitorScreen(QWidget):
             button.setMaximumWidth(16777215)
             button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         reserve(self._stats_button, ("更多统计", "More statistics"), 24)
-        self._pause_button.setFixedSize(128, 30)
+        self._pause_button.setFixedSize(128, 32)
         self._pause_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
     def resetSession(self):
@@ -330,16 +343,25 @@ class MonitorScreen(QWidget):
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
         self._live_samples = []
+        self._history_key = None
         self.trend.setData([])
+        self._refresh_trend_caption()
 
     def setCameraState(self, state):
         self._camera_state = state
+        if state != "error":
+            self._error = None
+        # The sidebar can be connected after MonitorScreen's first render.
+        self._status_key = None
         if state != "running":
             self.camera.setFrame(None)
         self._refresh_controls()
         self._render_state()
 
     def _toggle_preview(self):
+        if self._camera_state == "error":
+            self.retryCamera.emit()
+            return
         self.setPreviewVisible(not self._preview_visible)
         self.previewToggled.emit(self._preview_visible)
 
@@ -372,7 +394,8 @@ class MonitorScreen(QWidget):
 
     def setError(self, message):
         self._error = str(message)
-        self.camera.setError(message)
+        self.camera.setError(self._error_message(message) if self._error.startswith("camera:") else message)
+        self._refresh_controls()
         self._render_state()
 
     def setAlertError(self, message):
@@ -384,30 +407,36 @@ class MonitorScreen(QWidget):
     def on_alert_triggered(self, level):
         if not self._paused and 0 <= level < 3:
             self._alert_counts[level] += 1
-            self._render_state()
 
     def update_state(self, state):
         self._camera_state = "running"
         self._last_state = dict(state)
         self._error = None
-        if "paused" in state:
+        if "paused" in state and bool(state["paused"]) != self._paused:
             self._paused = bool(state["paused"])
             self._refresh_controls()
-        counts = list(state.get("minute_history") or [])
-        exposure = list(state.get("minute_valid_seconds") or [])
-        self._live_samples = [
-            (float(count), float(exposure[i])) if i < len(exposure) and exposure[i] >= MIN_VALID_SECONDS else None
-            for i, count in enumerate(counts)
-        ]
-        values = [frequency(count, seconds) if item is not None else None
-                  for item in self._live_samples
-                  for count, seconds in [item or (0, 1)]]
-        self.trend.setData(values)
-        self._refresh_trend_caption()
+        if "minute_history" in state:
+            counts = tuple(state.get("minute_history") or ())
+            exposure = tuple(state.get("minute_valid_seconds") or ())
+            if self._history_key != (counts, exposure):
+                self._history_key = counts, exposure
+                self._live_samples = [
+                    (float(count), float(exposure[i])) if count is not None and i < len(exposure)
+                    and exposure[i] >= MIN_VALID_SECONDS else None
+                    for i, count in enumerate(counts)
+                ]
+                self.trend.setData([frequency(*item) if item is not None else None for item in self._live_samples])
+                self._refresh_trend_caption()
         self._render_state()
 
     def _refresh_trend_caption(self):
         window = self.trend.windowMinutes()
+        available = [item for item in self._live_samples[-window:] if item is not None]
+        duration = sum(item[1] for item in available)
+        rate = sum(item[0] for item in available) * 60 / duration if duration else None
+        self._frequency_value.setText(f'{rate:.1f}' if rate is not None else '—')
+        self._frequency_unit.setVisible(bool(available))
+        self._frequency_value.setVisible(bool(available))
         self._trend_caption.setText(_tr(
             f"最近 {window} 分钟 · 每格 1 分钟",
             f"Last {window} minutes · 1 minute per tile",
@@ -416,17 +445,20 @@ class MonitorScreen(QWidget):
     def _refresh_controls(self):
         running = self._camera_state == "running"
         self._pause_button.setEnabled(running)
-        self._preview_button.setEnabled(running)
+        failed = self._camera_state == "error"
+        self._preview_button.setEnabled(running or failed)
         self._camera_stack.setCurrentIndex(0 if running and self._preview_visible else 1)
-        self._preview_hidden_title.setText(_tr("预览已隐藏", "Preview hidden") if running else _tr("摄像头未开启", "Camera is off"))
-        self._preview_hidden_text.setText(_tr("隐藏画面不会停止检测。", "Hiding the image does not stop detection.") if running else _tr("点击右上角开启摄像头。", "Use the camera button above to begin."))
+        self._preview_hidden_title.setText(_tr("预览已隐藏", "Preview hidden") if running else _tr("准备开始监测", "Ready to monitor"))
+        self._preview_hidden_text.setText(_tr("隐藏画面不会停止检测。", "Hiding the image does not stop detection.") if running else _tr("点击右上角的摄像头图标开始。", "Use the camera button above to begin."))
         if self._camera_state in ("starting", "stopping"):
             self._preview_hidden_title.setText(_tr("正在连接…", "Connecting…") if self._camera_state == "starting" else _tr("正在关闭…", "Stopping…"))
             self._preview_hidden_text.setText(_tr("请稍候。", "Please wait."))
-        if self._camera_state == "error":
-            self._preview_hidden_title.setText(_tr("摄像头不可用", "Camera unavailable"))
-            self._preview_hidden_text.setText(_tr("检查设备后，点击右上角重试。", "Check your device, then click the camera control above."))
-        self._preview_button.setText(_tr("隐藏预览", "Hide") if self._preview_visible else _tr("显示预览", "Show"))
+        if failed:
+            title, hint, _ = self._camera_failure()
+            self._preview_hidden_title.setText(title)
+            self._preview_hidden_text.setText(hint)
+        self._preview_button.setText(_tr("重试", "Retry") if failed else
+                                     _tr("隐藏预览", "Hide") if self._preview_visible else _tr("显示预览", "Show"))
         self._pause_button.setText(_tr("恢复提醒", "Resume alerts") if self._paused else _tr("暂停提醒", "Pause alerts"))
         sound_label = _tr("声音：开", "Sound: on") if self._sound_enabled else _tr("声音：关", "Sound: off")
         if self._alert_error:
@@ -435,15 +467,43 @@ class MonitorScreen(QWidget):
         self._sound_button.setIcon(icon("sound" if self._sound_enabled and not self._alert_error else "sound_off", 18))
         self._sound_button.setIconSize(QSize(18, 18))
         self._sound_button.setEnabled(not self._alert_error)
-        self._preview_button.setAccessibleDescription(_tr("仅隐藏画面，摄像头检测继续运行。", "Hide the image only. Camera detection keeps running."))
+        self._preview_button.setAccessibleDescription(_tr("重新连接摄像头", "Reconnect camera") if failed else
+                                                     _tr("仅隐藏画面，摄像头检测继续运行。", "Hide the image only. Camera detection keeps running."))
         self._pause_button.setAccessibleDescription(_tr("暂停声音和界面提醒，检测与计数继续。", "Pause sound and visual alerts. Detection and counts continue."))
         self._sound_button.setAccessibleName(sound_label)
         self._sound_button.setAccessibleDescription(self._alert_error or "")
+
+    def _camera_failure(self):
+        if self._error == "camera:missing":
+            return (_tr("未检测到摄像头", "No camera detected"),
+                    _tr("连接摄像头后，点击重试。", "Connect a camera, then select Retry."),
+                    _tr("Windows 未找到视频设备。请检查连接或设备管理器。", "Windows found no video device. Check the connection or Device Manager."))
+        if self._error == "camera:denied":
+            return (_tr("摄像头访问受限", "Camera access blocked"),
+                    _tr("允许桌面应用访问后，点击重试。", "Allow desktop camera access, then select Retry."),
+                    _tr("请在 Windows 设置的「隐私和安全性 → 相机」中检查权限。", "Check camera permissions in Windows Settings under Privacy & security → Camera."))
+        if self._error == "camera:no-frame":
+            return (_tr("未收到摄像头画面", "No video received"),
+                    _tr("确认摄像头能正常出图后，点击重试。", "Check the camera feed, then select Retry."),
+                    _tr("设备已连接，但没有返回有效画面。请尝试降低分辨率。", "The camera opened but sent no video. Try a lower resolution."))
+        if self._error == "camera:disconnected":
+            return (_tr("摄像头画面中断", "Video interrupted"),
+                    _tr("重新连接后，点击重试。", "Reconnect the camera, then select Retry."),
+                    _tr("监测已停止。请检查摄像头连接或退出占用设备的应用。", "Monitoring stopped. Check the camera or close apps using it."))
+        if self._error and any(k in self._error.lower() for k in ("detector", "mediapipe", "检测器")):
+            return (_tr("识别未能启动", "Detection unavailable"),
+                    _tr("点击重试，或重新启动应用。", "Select Retry or restart Dryless."),
+                    _tr("请检查识别模型和程序文件是否完整。", "Check the model and application files."))
+        return (_tr("无法连接摄像头", "Camera unavailable"),
+                _tr("检查设备后，点击重试。", "Check your camera, then select Retry."),
+                _tr("请检查设备连接、系统权限或退出占用摄像头的应用。", "Check the connection, camera permissions, or other apps using it."))
 
     def _error_message(self, message, audio=False):
         """Keep a readable reason in the status area and the full error in its accessible description."""
         text = " ".join(str(message).split())
         lower = text.lower()
+        if not audio and (lower.startswith("camera:") or "detector" in lower or "检测器" in lower):
+            return self._camera_failure()[2]
         if any(word in lower for word in ("permission", "access denied", "权限", "denied")):
             return _tr("无法访问设备，请在系统设置中允许摄像头或音频权限。", "Device access is blocked. Allow camera or audio access in system settings.")
         if audio:
@@ -459,89 +519,68 @@ class MonitorScreen(QWidget):
 
     def _render_state(self):
         state = self._last_state or {}
-        face = bool(state.get("face")) and not self._error
-        ratio = state.get("eye_ratio")
-        ready = face and ratio is not None
-        level = max(-1, min(2, int(state.get("alert_level", -1)))) if ready and not self._paused else -1
-        base = float(config.NO_BLINK_ALERT_SEC)
-        interval = float(config.ALERT_INTERVAL_SEC)
-        seconds = max(0., float(state.get("no_blink", 0)))
-        if self._error:
-            status, status_color = _tr("监测异常", "Monitoring error"), T.DANGER
-            body = self._error_message(self._error)
-        elif self._last_state is None:
-            status, status_color = _tr("正在连接摄像头", "Connecting camera"), T.C_TEXT2
+        running = self._camera_state == "running" and not self._error
+        face = running and bool(state.get("face"))
+        ready = face and bool(state.get("measurement_valid", state.get("eye_ratio") is not None))
+        micro_active = running and bool(state.get("microbreak_active")) and not self._paused
+        level = max(-1, min(2, int(state.get("alert_level", -1)))) if ready and not self._paused and not micro_active else -1
+        if self._camera_state == "stopping":
+            status_key, status = "waiting", _tr("正在关闭摄像头", "Stopping camera")
+            body = _tr("正在释放设备，画面与提醒已停止。", "Releasing the device. Preview and reminders have stopped.")
+        elif self._error or self._camera_state == "error":
+            status_key, status = "error", _tr("监测已停止", "Monitoring stopped")
+            body = self._error_message(self._error or "camera")
+        elif self._camera_state == "off":
+            status_key, status = "off", _tr("摄像头已关闭", "Camera is off")
+            body = (_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.")
+                    if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
+        elif self._camera_state == "starting" or self._last_state is None:
+            status_key, status = "waiting", _tr("正在连接摄像头", "Connecting camera")
             body = _tr("检测就绪后开始记录眨眼。", "Blink recording starts when detection is ready.")
-        elif not face:
-            status, status_color = _tr("未识别到人脸", "No face detected"), T.C_TEXT2
-            body = _tr("请正对摄像头，识别人脸后继续监测。", "Face the camera to resume monitoring.")
-        elif not ready:
-            status, status_color = _tr("正在校准", "Calibrating"), T.C_TEXT2
-            body = _tr("请自然睁眼，正在准备监测。", "Keep your eyes open naturally while monitoring gets ready.")
-        else:
-            status, status_color = _tr("监测中", "Monitoring"), T.C_TEXT
-            if self._paused:
-                body = _tr("眨眼检测与记录继续进行。", "Blink detection and recording continue.")
-            elif level >= 0:
-                body = _tr(f"已连续 {seconds:.1f} 秒未检测到眨眼。", f"No blink detected for {seconds:.1f} seconds.")
-            else:
-                body = _tr("持续未眨眼时会提醒你。", "You’ll be reminded when no blink is detected for a while.")
-            if self._alert_error and not self._paused and level < 0:
-                body = self._error_message(self._alert_error, audio=True)
-        if self._error:
-            status_key = "error"
-        elif self._last_state is None:
-            status_key = "waiting"
-        elif not face:
-            status_key = "no_face"
-        elif not ready:
-            status_key = "waiting"
-        elif self._paused:
-            status_key = "paused"
-            status = _tr("提醒已暂停", "Alerts paused")
-        elif level >= 0:
-            status_key = f"alert_{level}"
-            status = _tr("记得眨一下眼", "Time for a blink")
-        else:
-            status_key = "detected"
-        micro_active = bool(state.get("microbreak_active")) and not self._paused and not self._error
-        if micro_active:
-            level = -1
-            status_key = "detected"
-            status = _tr("该起来活动一下了", "Time to move")
+        elif micro_active:
+            status_key, status = "detected", _tr("该起来活动一下了", "Time to move")
             body = _tr(f"已连续在场 {PRESENCE_MINUTES} 分钟，起来活动一下吧。", f"You’ve been here for {PRESENCE_MINUTES} minutes. Take a short walk.")
+        elif not face:
+            status_key, status = "no_face", _tr("未识别到人脸", "No face detected")
+            body = _tr("请正对摄像头，识别人脸后继续监测。", "Face the camera to resume monitoring.")
+        elif not ready and state.get("calibrating", "measurement_valid" not in state):
+            status_key, status = "waiting", _tr("正在校准", "Calibrating")
+            body = _tr("请自然睁眼，正在准备监测。", "Keep your eyes open naturally while monitoring gets ready.")
+        elif not ready:
+            status_key, status = "waiting", _tr("暂时看不清眼睛", "Eyes not in view")
+            body = _tr("看清双眼后会自动继续记录。", "Blink tracking will resume when both eyes are visible.")
+        elif self._paused:
+            status_key, status = "paused", _tr("提醒已暂停", "Alerts paused")
+            body = _tr("眨眼检测与记录继续进行。", "Blink detection and recording continue.")
+        elif state.get("resting"):
+            status_key, status = "detected", _tr("闭眼休息中", "Resting")
+            body = _tr("睁眼后重新计时。", "The timer restarts when you open your eyes.")
+        elif level >= 0:
+            status_key, status = f"alert_{level}", _tr("记得眨一下眼", "Time for a blink")
+            seconds = max(0., float(state.get("no_blink", 0)))
+            body = _tr(f"已睁眼 {seconds:.1f} 秒，轻轻眨一下吧。", f"Eyes open for {seconds:.1f} seconds. Try a gentle blink.")
+        else:
+            status_key, status = "detected", _tr("监测中", "Monitoring")
+            body = (self._error_message(self._alert_error, audio=True) if self._alert_error else
+                    _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active."))
+
+        changed = getattr(self, "_status_key", None) != status_key or self._status_lbl.text() != status
         self._status_key = status_key
-        self._status_lbl.setText(status)
-        self._status_dot.setState(status_key)
-        self._status_lbl.setStyleSheet(f"color:{state_color(status_key).name()};background:transparent;border:none;")
-        self._message_body.setText(body)
-        self._message_body.setAccessibleDescription("\n".join(message for message in (self._error, self._alert_error) if message))
-        samples = getattr(self, '_live_samples', [])[-self.trend.windowMinutes():]
-        available = [item for item in samples if item is not None]
-        duration = sum(item[1] for item in available)
-        frequency = sum(item[0] for item in available) * 60 / duration if duration else None
-        self._frequency_value.setText(f'{frequency:.1f}' if frequency is not None else '—')
-        self._frequency_value.setStyleSheet(f'color:{T.C_TEXT};background:transparent;border:none;')
-        self._frequency_unit.setVisible(bool(available))
-        self._frequency_value.setVisible(bool(available))
-        self._message_body.setText(body)
-        if ready and level < 0 and not self._paused and not self._alert_error and not micro_active:
-            self._message_body.setText(_tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active."))
-        if self._camera_state in ("off", "stopping", "starting"):
-            stopped = self._camera_state == "off"
-            status_key = "off" if stopped else "waiting"
-            status = _tr("摄像头已关闭", "Camera is off") if stopped else (
-                _tr("正在关闭摄像头", "Stopping camera") if self._camera_state == "stopping" else _tr("正在连接摄像头", "Connecting camera"))
+        if changed:
             self._status_lbl.setText(status)
-            self._status_lbl.setStyleSheet(f"color:{state_color(status_key).name()};background:transparent;border:none;")
             self._status_dot.setState(status_key)
-            self._status_key = status_key
-            self._message_body.setText(_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.") if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
-            if not stopped:
-                self._message_body.setText(_tr("正在准备摄像头，检测就绪后开始记录。", "Preparing the camera. Recording starts when tracking is ready.") if self._camera_state == "starting" else _tr("正在释放设备，画面与提醒已停止。", "Releasing the device. Preview and reminders have stopped."))
-        self.metrics.setState(state, ready, self._camera_state == "running" and not self._error, self._paused)
-        self.tips.setAlertActive(self._camera_state == "running" and (level >= 0 or micro_active))
-        self.statusChanged.emit(status_key, status)
+            self._status_lbl.setStyleSheet(f"color:{state_color(status_key).name()};background:transparent;border:none;")
+            self.tips.setAlertActive(level >= 0 or micro_active)
+        if self._message_body.text() != body:
+            self._message_body.setText(body)
+        # Different device errors can have the same short, translated message.
+        details = "\n".join(body if message.startswith("camera:") else message
+                             for message in (self._error, self._alert_error) if message)
+        if self._message_body.accessibleDescription() != details:
+            self._message_body.setAccessibleDescription(details)
+        self.metrics.setState(state, ready, running, self._paused)
+        if changed:
+            self.statusChanged.emit(status_key, status)
 
     def retranslate(self):
         self._page_title.setText(_tr("监测", "Monitor"))

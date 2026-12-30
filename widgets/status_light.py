@@ -4,9 +4,9 @@ from __future__ import annotations
 import math
 import time
 
-from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer
+from PyQt6.QtCore import QEvent, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
-from PyQt6.QtWidgets import QWidget, QSizePolicy
+from PyQt6.QtWidgets import QApplication, QWidget, QSizePolicy
 
 import theme as T
 
@@ -27,11 +27,41 @@ def state_color(state):
     return QColor({
         "detected": T.SUCCESS,
         "no_face": T.WARN,
-        "waiting": "#819198",
+        "waiting": T.WAITING,
         "paused": T.C_TEXT3,
         "off": T.C_TEXT3,
         "error": T.DANGER,
     }[key])
+
+
+class _PulseClock(QTimer):
+    """One timestamp and one timer for all currently animated lights."""
+    frame = pyqtSignal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setTimerType(Qt.TimerType.PreciseTimer)
+        self.setInterval(33)
+        self.timeout.connect(self._tick)
+
+    def subscribe(self, light):
+        self.frame.connect(light.update)
+        if not self.isActive():
+            self.now = time.monotonic()
+            self.start()
+
+    def unsubscribe(self, light):
+        self.frame.disconnect(light.update)
+        if not self.receivers(self.frame):
+            self.stop()
+
+    def _tick(self):
+        # Qt also disconnects a widget that was destroyed without a hide event.
+        if not self.receivers(self.frame):
+            self.stop()
+            return
+        self.now = time.monotonic()
+        self.frame.emit()
 
 
 class StatusLight(QWidget):
@@ -51,10 +81,9 @@ class StatusLight(QWidget):
         self.setStyleSheet("background:transparent;border:none;")
         self._state = "waiting"
         self._tracked_window = None
-        self._timer = QTimer(self)
-        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
-        self._timer.setInterval(33)
-        self._timer.timeout.connect(self._animate)
+        self._animating = False
+        app = QApplication.instance()
+        self._timer = app.findChild(_PulseClock, options=Qt.FindChildOption.FindDirectChildrenOnly) or _PulseClock(app)
         self.setAccessibleName("Recognition status: waiting")
 
     def state(self):
@@ -74,21 +103,21 @@ class StatusLight(QWidget):
 
     def _pulse(self, now=None):
         period = 2.4 if self._state.startswith("alert_") else 2.8
-        phase = (time.monotonic() if now is None else now) % period / period
+        if now is None:
+            now = self._timer.now if self._animating else time.monotonic()
+        phase = now % period / period
         return .5 - .5 * math.cos(math.tau * phase)
 
-    def _sync_timer(self):
-        visible = self.isVisible() and not self.window().isMinimized()
-        should_run = visible and self._state not in ("paused", "off")
-        if should_run and not self._timer.isActive():
-            self._timer.start()
-        elif not should_run and self._timer.isActive():
-            self._timer.stop()
-
-    def _animate(self):
-        self._sync_timer()
-        if self._timer.isActive():
-            self.update()
+    def _sync_timer(self, *, hiding=False):
+        visible = not hiding and self.isVisible() and not self.window().isMinimized()
+        should_run = visible and self._state not in ("paused", "off", "error")
+        if should_run == self._animating:
+            return
+        self._animating = should_run
+        if should_run:
+            self._timer.subscribe(self)
+        else:
+            self._timer.unsubscribe(self)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -101,14 +130,12 @@ class StatusLight(QWidget):
         self._sync_timer()
 
     def hideEvent(self, event):
-        self._timer.stop()
+        self._sync_timer(hiding=True)
         super().hideEvent(event)
 
     def eventFilter(self, watched, event):
-        if watched is self._tracked_window and event.type() in (
-            QEvent.Type.WindowStateChange, QEvent.Type.Show, QEvent.Type.Hide,
-        ):
-            QTimer.singleShot(0, self._sync_timer)
+        if watched is self._tracked_window and event.type() == QEvent.Type.WindowStateChange:
+            self._sync_timer()
         return super().eventFilter(watched, event)
 
     def paintEvent(self, event):
@@ -118,7 +145,8 @@ class StatusLight(QWidget):
         center_x, center_y = self.width() / 2, self.height() / 2
         color = self.color()
         if self._state not in ("paused", "off"):
-            pulse = self._pulse()
+            # A stopped pipeline retains its red halo without waking the UI 30 times/s.
+            pulse = .7 if self._state == "error" else self._pulse()
             radius = 5.5 + 3.5 * pulse
             halo = QColor(color)
             halo.setAlpha(round(10 + 30 * pulse))

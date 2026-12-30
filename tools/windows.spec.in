@@ -1,0 +1,51 @@
+# PyInstaller runs this spec from the root of the Windows source directory.
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_dynamic_libs, copy_metadata
+
+ROOT = Path.cwd()
+data = [("face_landmarker.task", "."), ("icon.ico", "."), ("icon.png", "."),
+        ("assets/fonts", "assets/fonts"), ("assets/icons", "assets/icons"),
+        ("LICENSE", "."), ("THIRD_PARTY_NOTICES.md", "."),
+        ("release-assets.json", ".")]
+for family in ("polite", "sharp", "original", "blip", "microbreak"):
+    data.append(("sounds/" + family, "sounds/" + family))
+for name in ("BUILTIN-SOUNDS.md", "akx-LICENSE.md", "breaktimer-LICENSE.md",
+             "workrave-COPYING", "workrave-LICENSES.md"):
+    data.append(("sounds/" + name, "sounds"))
+
+for source, _ in data:
+    if not (ROOT / source).exists():
+        raise FileNotFoundError(source)
+# Import analysis covers the Tasks API. Its native DLL is opened through
+# importlib.resources, so include that package explicitly, without the
+# upstream test suite, unrelated converters, or a second copy of .py files.
+binaries = collect_dynamic_libs("mediapipe")
+if not any(Path(source).name.lower() == "libmediapipe.dll" for source, _ in binaries):
+    raise FileNotFoundError("Missing MediaPipe Tasks native library")
+a = Analysis(
+    [str(ROOT / "main.py")], pathex=[str(ROOT)], binaries=binaries,
+    datas=[(str(ROOT / src), dst) for src, dst in data] + copy_metadata("mediapipe"),
+    hiddenimports=["mediapipe.tasks.c", "cv2", "winsound", "PyQt6.QtWidgets"],
+    excludes=["flask", "flask_socketio", "tkinter", "scipy", "pandas", "onnxruntime",
+              "PyQt6.QtWebEngineCore", "PyQt6.QtWebEngineWidgets", "PyQt6.QtPdf",
+              "PIL.AvifImagePlugin", "PIL._avif"],
+)
+
+
+def used(entry):
+    # Camera indices use the built-in Windows backends. Dryless never decodes
+    # video files, PDFs or AVIF; leave PNG, ICO and all camera drivers intact.
+    name = Path(entry[0]).name.lower()
+    return name not in {"qt6pdf.dll", "qpdf.dll"} and not (
+        name.startswith("opencv_videoio_ffmpeg") and name.endswith(".dll"))
+
+
+a.binaries = [item for item in a.binaries if used(item)]
+a.datas = [item for item in a.datas if used(item)]
+pyz = PYZ(a.pure)
+opts = dict(console=False, strip=False, upx=False,
+            icon=[str(ROOT / "assets/icons/desktop-eye-sage.ico")])
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="Dryless", **opts)
+# Unique build name avoids reusing the one-file .pkg in the portable launcher.
+launcher = EXE(pyz, a.scripts, [], name="Dryless-loader", exclude_binaries=True, **opts)
+portable = COLLECT(launcher, a.binaries, a.datas, strip=False, upx=False, name="Dryless-portable")

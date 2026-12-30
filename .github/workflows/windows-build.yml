@@ -2,14 +2,26 @@ name: Windows build
 on:
   push:
     branches: [main, 'codex/**']
-    paths: ['.github/workflows/windows-build.yml', '**.py', 'requirements-windows.lock', 'assets/**', 'sounds/**']
+    paths:
+      - '.github/workflows/windows-build.yml'
+      - '**.py'
+      - 'tools/windows.spec.in'
+      - 'requirements-windows.lock'
+      - 'release-assets.json'
+      - 'face_landmarker.task'
+      - 'icon.ico'
+      - 'icon.png'
+      - 'assets/**'
+      - 'sounds/**'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   package:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -17,14 +29,18 @@ jobs:
           python-version: '3.14'
       - name: Install recorded dependencies in a clean runner
         run: python -m pip install -r requirements-windows.lock
-      - name: Shared contracts
+      - name: Full Windows test suite
         run: python -m unittest discover -s tests -v
       - name: Sound and reminder arbitration (simulated hardware)
         run: python tools/qa_reminders_windows.py
       - name: Bilingual UI regression (synthetic camera)
         run: python tools/qa_ui.py
-      - name: Build standalone executable
+      - name: Offline update UI regression
+        run: python tools/qa_update_ui.py
+      - name: Build standalone executable and portable directory
         run: python build.py
+      - name: Build MSI and verify its database and embedded files
+        run: python -B tools/installer/build_msi.py
       - name: Smoke test outside checkout, with no Python in PATH
         shell: pwsh
         run: |
@@ -33,20 +49,39 @@ jobs:
           New-Item -ItemType Directory -Path $runDir -Force | Out-Null
           Copy-Item "dist/$version/Dryless.exe" "$runDir/Dryless.exe"
           $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
-          $proc = Start-Process "$runDir/Dryless.exe" -ArgumentList '--self-test report.json' -WorkingDirectory $runDir -PassThru
+          $proc = Start-Process "$runDir/Dryless.exe" -ArgumentList '--self-test report.json' -WorkingDirectory $runDir -WindowStyle Hidden -PassThru
           if (-not $proc.WaitForExit(90000)) { throw 'Standalone smoke check timed out' }
           $proc.Refresh()
           $report = Get-Content "$runDir/report.json" -Raw | ConvertFrom-Json
-          if ($proc.ExitCode -ne 0 -or -not $report.passed) { throw 'Standalone smoke check failed' }
+          if ($proc.ExitCode -ne 0 -or -not $report.passed -or -not $report.frozen -or $report.version -ne $version) {
+            throw 'Standalone smoke check failed'
+          }
           Copy-Item "$runDir/report.json" "dist/$version/ci-self-test.json"
       - uses: actions/upload-artifact@v4
         with:
           name: dryless-windows-build
-          path: dist/
+          path: |
+            dist/*/Dryless.exe
+            dist/*/build-info.json
+            dist/*/ci-self-test.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dryless-windows-msi
+          path: |
+            qa-output/installer/*.msi
+            qa-output/installer/*.json
+          if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: dryless-windows-qa
-          path: qa-output/
+          path: |
+            qa-output/reminders/qa-report.json
+            qa-output/reminders/*.png
+            qa-output/ui/*.png
+            qa-output/updates/report.json
+            qa-output/updates/*.png
           retention-days: 14

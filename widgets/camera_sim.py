@@ -7,6 +7,7 @@ from PyQt6.QtCore import Qt, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import QPainter, QColor, QImage, QFont, QPainterPath
 
 import theme as T
+import config
 from i18n import t
 
 
@@ -96,7 +97,7 @@ class CameraView(QWidget):
         super().__init__(parent)
         self.setMinimumSize(0, 0)
         self._frame = None
-        self._frame_ratio = 4 / 3
+        self._frame_ratio = max(1, config.CAMERA_WIDTH) / max(1, config.CAMERA_HEIGHT)
         self._face = False
         self._eye_open = True
         self._error = None
@@ -111,8 +112,9 @@ class CameraView(QWidget):
         return self._frame_ratio
 
     def setFrame(self, img: QImage):
-        self._error = None
-        self.setAccessibleDescription("")
+        if self._error:
+            self._error = None
+            self.setAccessibleDescription("")
         self._frame = img if img is not None and not img.isNull() else None
         if self._frame is not None:
             ratio = self._frame.width() / self._frame.height()
@@ -125,7 +127,6 @@ class CameraView(QWidget):
     def setStatus(self, face_detected: bool, eye_open: bool):
         self._face = bool(face_detected)
         self._eye_open = bool(eye_open)
-        self.update()
 
     def setError(self, msg: str):
         self._error = msg

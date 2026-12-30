@@ -10,8 +10,9 @@ import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PyQt6.QtGui import QHelpEvent
-from PyQt6.QtTest import QTest
+from PyQt6.QtGui import QHelpEvent, QImage
+from PyQt6.QtTest import QSignalSpy, QTest
+from microbreak import PRESENCE_SECONDS
 from widgets.time_bubble_chart import TimeBubbleChart, _color, COLOR_HIGH
 
 app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyleSheet(GLOBAL_QSS)
@@ -36,17 +37,57 @@ try:
     check('10 blinks in 30 valid seconds summary equals 20', screen._frequency_value.text() == '20.0')
     w._on_stats(base);app.processEvents()
     check('uncapped rolling value',metrics.rate==45)
-    check('arc expands its labelled scale',metrics._ring_scale==60)
+    check('arc stays on fixed scale above 40 with exact value',metrics._ring_scale==40 and metrics.rate==45)
     check('blink progress actual interval',metrics.blink_progress==.5)
     check('microbreak uses presence not runtime',metrics.break_progress==.25)
+    for presence in (182, 182.25, PRESENCE_SECONDS-1, PRESENCE_SECONDS):
+        w._on_stats(dict(base,microbreak_presence=presence))
+        check(f'exact break countdown at {presence}s',metrics.break_remaining==PRESENCE_SECONDS-int(presence))
+    w._on_stats(base)
+    with patch.object(metrics,'update',wraps=metrics.update) as redraw:
+        w._on_stats(dict(base,session_sec=4001,eye_ratio=.75))
+        check('detector metadata alone skips metrics redraw',not redraw.called)
+        w._on_stats(dict(base,no_blink=9.1))
+        check('visible time change redraws metrics',redraw.called)
+    lights=(screen._status_dot,w.sidebar._face_dot,w.alert_strip._dot)
+    clock=lights[0]._timer
+    check('three alert lights share one active 33 ms timer',
+          all(light._timer is clock for light in lights) and clock.isActive()
+          and clock.interval()==33 and clock.receivers(clock.frame)==3)
+    check('alert lights tick in phase with a 2.4 s period',
+          QSignalSpy(clock.timeout).wait(500) and len({light._pulse() for light in lights})==1
+          and lights[0]._pulse(1.2)==1 and lights[0]._pulse(2.4)==0)
+    w._on_stats(dict(base,alert_level=-1))
+    check('normal lights keep a 2.8 s period and hidden card leaves clock',
+          clock.receivers(clock.frame)==2 and lights[0]._pulse(1.4)==1 and lights[0]._pulse(2.8)==0)
+    w._on_nav('settings');app.processEvents()
+    check('hidden monitor leaves sidebar running alone',clock.receivers(clock.frame)==1 and lights[1]._animating)
+    w._on_nav('monitor');w.showMinimized();app.processEvents()
+    check('minimizing suspends clock',not clock.isActive())
+    w.showNormal();app.processEvents()
+    check('restore subscribes exactly once per visible light',clock.isActive() and clock.receivers(clock.frame)==2)
+    w.hide();app.processEvents()
+    with patch.object(metrics,'update',wraps=metrics.update) as redraw:
+        w._on_stats(dict(base,rolling_rate=17.5))
+        check('hidden window keeps data without animation or redraw',
+              not clock.isActive() and not redraw.called and metrics.rate==17.5)
+    w.show();app.processEvents()
+    check('return to alert restores all three lights',clock.isActive() and clock.receivers(clock.frame)==3)
     w._on_stats(dict(base,no_blink=0,reminder_elapsed=0));check('blink resets progress',metrics.blink_progress==0)
     w._on_stats(dict(base,no_blink=80,reminder_elapsed=80));check('overdue saturates without looping',metrics.blink_progress==1)
     w._on_stats(dict(base,rolling_rate=None,rolling_valid_seconds=5));check('startup not fabricated zero',metrics.rate is None)
     w._on_stats(dict(base,rolling_rate=0));check('valid zero preserved',metrics.rate==0)
     w._on_stats(dict(base,face=False,eye_ratio=None));check('lost tracking neutral',metrics.rate is None and metrics.blink_progress==0)
     w.setPaused(True);w._on_stats(base);check('pause stops reminder bars but retains recording',metrics.rate==45 and metrics.blink_progress==0 and metrics.break_progress==0)
+    check('paused lights are static',not clock.isActive())
     w.setPaused(False);w._on_stats(dict(base,microbreak_active=True));check('break suppresses blink progress',metrics.blink_progress==0)
     w._set_camera_state('off');check('camera off disables live display',metrics.rate is None and metrics.blink_progress==0 and metrics.break_progress==0)
+    check('camera off stops shared timer',not clock.isActive())
+    screen.setError('Camera unavailable (device 1)')
+    previous_message=screen._message_body.text()
+    screen.setError('Camera unavailable (device 2)')
+    check('same short camera message exposes latest details',
+          screen._message_body.text()==previous_message and 'device 2' in screen._message_body.accessibleDescription())
     w._set_camera_state('running');w._on_stats(dict(base,paused=False))
     geometries=[]
     for lang in ('zh','en'):
@@ -55,6 +96,39 @@ try:
         check(lang+' ring fits',metrics.rect().contains(metrics._ring_rect.toAlignedRect()))
         check(lang+' ring clears break',metrics._ring_rect.bottom()<metrics._break_rect.top())
     check('language does not move metrics',geometries[0]==geometries[1])
+    w._on_stats(dict(base, measurement_valid=False, calibrating=True, alert_level=2))
+    check('calibration shown separately',screen._status_lbl.text()=='Calibrating' and not w.alert_strip.isVisible())
+    w._on_stats(dict(base, measurement_valid=False, calibrating=False, alert_level=2))
+    check('face present but eyes unclear stops blink alerts',
+          screen._status_lbl.text()=='Eyes not in view' and not w.alert_strip.isVisible()
+          and metrics.rate is None and metrics.blink_progress==0 and metrics.break_progress==.25)
+    with patch.object(screen.trend,'setData',wraps=screen.trend.setData) as refresh:
+        w._on_stats(base)
+        w._on_stats(dict(base,no_blink=4.5))
+        check('unchanged minutes skip trend rebuild',not refresh.called)
+    w._on_stats(dict(base, eye_open=False, resting=True, no_blink=0, reminder_elapsed=0))
+    check('closed eyes suppress even a stale alert', screen._status_lbl.text()=='Resting'
+          and not w.alert_strip.isVisible() and metrics.blink_progress==0)
+    w._on_stats(dict(base, eye_open=True, resting=False, no_blink=0, reminder_elapsed=0, alert_level=-1))
+    check('reopening clears rest status', screen._status_lbl.text()=='Monitoring')
+    with patch.object(config,'NO_BLINK_ALERT_SEC',60), patch.object(config,'ALERT_INTERVAL_SEC',3):
+        for elapsed, expected in ((59,60),(60,63),(63,66),(75,66)):
+            w._on_stats(dict(base,reminder_elapsed=elapsed))
+            metrics.grab()
+            check(f'one unambiguous marker at {elapsed}s',metrics._tick_labels==[expected])
+    for width,height in ((1280,720),(640,480)):
+        sample=QImage(width,height,QImage.Format.Format_RGB32)
+        sample.fill(Qt.GlobalColor.gray)
+        screen.camera.setFrame(sample)
+        app.processEvents()
+        app.processEvents()
+        host=screen._camera_host
+        stack=screen._camera_stack
+        check(f'full {width} preview keeps its aspect ratio',
+              stack.width()*height==stack.height()*width and host.rect().contains(stack.geometry()))
+        check(f'full {width} preview centered',
+              (stack.geometry().center()-host.rect().center()).manhattanLength()<=2)
+    w._on_stats(base)
     plot,_,points=screen.trend._geometry()
     with patch.object(QToolTip,'showText') as popup:
         QTest.mouseMove(screen.trend,points[-1].toPoint());QTest.qWait(850)
@@ -66,7 +140,65 @@ try:
         app.sendEvent(c.legend,QHelpEvent(QEvent.Type.ToolTip,QPoint(20,20),c.legend.mapToGlobal(QPoint(20,20))))
         check('statistics legend has no hover popup',not popup.called and not QToolTip.isVisible())
         c.close();c.deleteLater()
-    check('shared high colour softened',_color(22,16).name()==COLOR_HIGH.lower() and _color(22,16).saturationF()<.20)
+    # Daylight and dark charts deliberately use different high-frequency inks.
+    def check_high_ink():
+        ink = _color(22, 16)
+        if ui.T.DARK:
+            check('warm high colour', ink.name() == '#8fc6ac' and ink.saturationF() < .30)
+        else:
+            check('shared high colour softened', ink.name() == COLOR_HIGH.lower() and ink.saturationF() < .20)
+    check_high_ink()
+    w._on_nav('settings')
+    settings=w.settings
+    settings._show_tab(2)
+    app.processEvents()
+    spin=settings._min_closed
+    check('minimum starts on Auto',spin.value()==0 and spin.text()=='Auto')
+    hint=settings._min_closed_hint
+    auto=hint.text()
+    w._on_stats(dict(base,sample_hz=20))
+    check('sampling updates leave Auto unchanged',hint.text()==auto and spin.value()==0)
+    spin.setFocus()
+    QTest.keyClicks(spin,'120')
+    QTest.keyClick(spin,Qt.Key.Key_Return)
+    check('direct entry from Auto',spin.value()==120 and config.MIN_CLOSED_MS==120)
+    check('manual time uses recent detector interval', '50 ms apart' in hint.text() and 'fps' not in hint.text())
+    with patch('screens.settings.save_config') as save:
+        w._on_stats(dict(base,sample_hz=15))
+        check('sampling changes do not save or edit the threshold',
+              '67 ms apart' in hint.text() and spin.value()==120 and not save.called
+              and hint.fontMetrics().horizontalAdvance(hint.text())<=hint.width())
+        w._set_camera_state('off')
+        fallback=hint.text()
+        check('camera off clears sample estimate', 'frames' not in fallback and 'fps' not in fallback
+              and 'ms apart' not in fallback and '0 for Auto' in fallback and spin.accessibleDescription()==fallback)
+        w._set_camera_state('running')
+        for invalid in (0, -1, float('nan'), float('inf')):
+            settings.setSampleRate(20)
+            settings.setSampleRate(invalid)
+            check(f'invalid rate {invalid} clears estimate',hint.text()==fallback)
+    settings.setSampleRate(15)
+    config.LANGUAGE='zh';w._on_language_changed();app.processEvents()
+    check('translated interval fits and stays accessible', '约 67 毫秒' in hint.text()
+          and hint.fontMetrics().horizontalAdvance(hint.text())<=hint.width()
+          and spin.accessibleDescription()==hint.text())
+    spin.stepUp()
+    check('10 ms step without highlight',spin.value()==130 and not spin.lineEdit().hasSelectedText())
+    spin.setValue(500)
+    check('minimum duration cap',spin.value()==300 and config.MIN_CLOSED_MS==300)
+    spin.setValue(0)
+    config.LANGUAGE='zh'
+    w._on_language_changed()
+    check('localized Auto',spin.text()=='自动' and config.MIN_CLOSED_MS==0)
+    settings._show_tab(1)
+    app.processEvents()
+    for mode in ('dark','light','system','light'):
+        settings._appearance_buttons[mode].click()
+        app.processEvents()
+        check(mode+' is exclusive',config.THEME_MODE==mode and
+              all(btn.isChecked()==(key==mode) for key,btn in settings._appearance_buttons.items()))
+        check(mode+' preserves tab and camera',settings._tab_stack.currentIndex()==1 and w._camera_state=='running')
+        check_high_ink()
 finally:
     w.close();w.deleteLater()
     QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
