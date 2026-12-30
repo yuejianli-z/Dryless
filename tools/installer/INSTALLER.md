@@ -1,6 +1,6 @@
 # Windows 安装包
 
-在 Windows x64 上用 Python 3.11 或更高版本构建。先运行项目根目录的 `build.py` 生成便携目录，再在项目根目录执行下面的命令。
+在 Windows x64 上用 Python 3.14 和根目录的 `requirements-windows.lock` 构建。先运行项目根目录的 `build.py` 生成便携目录，再在项目根目录执行下面的命令。
 
 ```powershell
 python -B tools/installer/build_msi.py

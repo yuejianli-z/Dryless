@@ -10,7 +10,7 @@ import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage
+from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage, QPainter
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
 from widgets.time_bubble_chart import TimeBubbleChart, _color, COLOR_HIGH
@@ -42,7 +42,7 @@ def check_digit_positions(lang):
         def strip(x, y, width, height):
             return image.copy(round((x-width/2)*ratio), round(y*ratio),
                               round(width*ratio), round(height*ratio))
-        samples.append((strip((metrics.width()-24)/4, ring.center().y()-25, 5, 31),
+        samples.append((strip((metrics.width()-24)/4+font.horizontalAdvance('0')/2, ring.center().y()-25, 5, 31),
                         strip(ring.center().x()+font.horizontalAdvance('0')/2, ring.center().y()-25, 5, 31),
                         strip(colon, metrics.height()-46, 3, 17)))
     for name, frames in zip(('elapsed point', 'rate point', 'break colon'), zip(*samples)):
@@ -117,7 +117,7 @@ try:
         now.return_value=1.
         reading(1.,1.)
         check('foreground timer moves on the first sample without changing the lights',
-              metrics._clock.isActive() and metrics._clock.interval()==16
+              metrics._clock.isActive() and metrics._clock.interval()==50
               and clock.receivers(clock.timeout)==receivers
               and abs(metrics._shown_seconds(1.016)-1.016)<1e-6)
         now.return_value=1.13
@@ -135,9 +135,45 @@ try:
                   and redraw.call_args.args==(0,0,metrics.width()//2,metrics.height()-54))
         check('blink snaps both text and rail to zero immediately',
               metrics._shown_seconds(1.19)==metrics.blink_progress==0)
-        check('reset moves again before another camera update',
-              [f'{metrics._shown_seconds(1.19+i*.016):05.2f}' for i in range(5)]
-              == ['00.00','00.02','00.03','00.05','00.06'])
+        check('rail advances before another camera update',
+              abs(metrics._shown_seconds(1.24)-.05)<1e-6)
+        # Exercise the actual painted labels, including full repaints between
+        # samples. The ring must not leak an intermediate reading into text.
+        def capture(t):
+            now.return_value=t
+            labels=[]
+            class LabelPainter(QPainter):
+                def drawText(self, *args):
+                    if args[-1].replace('.','').isdigit():
+                        labels.append(args[-1])
+                    super().drawText(*args)
+            with patch('widgets.monitor_metrics.QPainter', LabelPainter):
+                metrics.grab()
+            return labels
+        check('timer and rate display one decimal', capture(1.29)==['00.1','45.0'])
+        now.return_value=1.30
+        reading(1.30,.11,rolling_rate=None)
+        reading(1.30,.11,rolling_rate=20.)
+        now.return_value=1.79
+        reading(1.79,.60,rolling_rate=21.)
+        check('live data stays exact while ring text is held for half a second',
+              metrics.rate==21 and capture(1.79)==['00.6','20.0']
+              and '20.0 /min' in metrics.accessibleDescription())
+        now.return_value=1.80
+        reading(1.80,.61,rolling_rate=22.)
+        check('the newest live reading replaces skipped values',
+              metrics._display_rate==22 and '22.0 /min' in metrics.accessibleDescription()
+              and metrics._ring_clock.isActive() and metrics._ring_clock.interval()==50)
+        check('ring moves smoothly, text only shows actual readings',
+              metrics._arc_value(1.80)==20 and 20<metrics._arc_value(1.90)<22
+              and metrics._arc_value(2.)==22 and capture(1.90)==['00.7','22.0'])
+        now.return_value=2.
+        metrics._tick_ring()
+        check('ring stops at target', not metrics._ring_clock.isActive())
+        reading(2.,.81,rolling_rate=None)
+        check('missing data clears immediately',metrics._display_rate is None)
+        reading(2.,.81,rolling_rate=0.)
+        check('zero rate appears immediately after a gap',metrics._display_rate==0.)
         for fps in (15,24,30,60):
             start=2.
             now.return_value=start
@@ -152,8 +188,11 @@ try:
                     reading(start+sample,sample,total=900+fps)
                     last_sample=sample
                 samples.append(metrics._shown_seconds(now()))
-            check(f'{fps} Hz samples do not stall centiseconds or jump backwards',
+            check(f'{fps} Hz samples keep the progress clock monotonic',
                   all(.009 < b-a < .025 for a,b in zip(samples,samples[1:])))
+            check(f'{fps} Hz input shows all ten tenths once in order',
+                  list(dict.fromkeys(f'{v:04.1f}' for v in samples))==
+                  [f'{i/10:04.1f}' for i in range(11)])
         now.return_value=2.8
         reading(2.8,1.)
         now.return_value=2.85
@@ -187,9 +226,11 @@ try:
               not metrics._clock.isActive() and abs(metrics._shown_seconds(50)-1.72)<1e-6
               and clock.receivers(clock.timeout)==receivers)
         now.return_value=10.74
-        reading(10.74,1.74)
+        reading(10.74,1.74,rolling_rate=18.)
+        check('changing rate starts a short transition',metrics._ring_clock.isActive())
     w._on_nav('settings');app.processEvents()
-    check('hidden monitor has no elapsed animation',metrics._anchor is None and not metrics._clock.isActive()
+    check('hidden monitor has no elapsed or ring animation',metrics._anchor is None and not metrics._clock.isActive()
+          and not metrics._ring_clock.isActive() and metrics._ring_transition is None
           and clock.receivers(clock.timeout)==receivers)
     check('hidden monitor leaves sidebar running alone',clock.receivers(clock.frame)==1 and lights[1]._animating)
     w._on_nav('monitor');w.showMinimized();app.processEvents()

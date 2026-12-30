@@ -38,10 +38,14 @@ jobs:
         run: python tools/qa_reminders_windows.py
       - name: Bilingual UI regression (synthetic camera)
         run: python tools/qa_ui.py
-      - name: Check elapsed time and optional eye diagnostics without hardware
-        run: |
-          python tools/qa_live_metrics.py
-          python tools/qa_eye_diagnostics.py
+      - name: Check live readouts and display cadence without hardware
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/qa_live_metrics.py
+      - name: Check optional eye diagnostics without hardware
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/qa_eye_diagnostics.py
       - name: Offline update UI regression
         run: python tools/qa_update_ui.py
       - name: Build standalone executable and portable directory

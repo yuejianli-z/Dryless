@@ -100,6 +100,13 @@ between the main window and the system menu.
 
 - Monitor shows current camera/detection state, rolling rate, observed open-eye
   time, microbreak progress, recent minute rhythm, and short eye-care tips.
+- Keep changing digits aligned. Show open-eye time in tenths of a second,
+  reset immediately on a confirmed blink, and update the break countdown
+  once a second. Limit changes to the visible 60-second rate to twice a
+  second while tracking. Show the first valid rate and clear unavailable
+  data immediately. The Windows progress bar runs at 20 frames per second
+  and the ring eases to a new value over 200 ms. Stop animations offscreen.
+  Display timing must never affect detection, reminders or stored values.
 - Stats provides date ranges, hour/day/week/month aggregation, total blinks,
   recorded minutes, recorded days, weighted average rate, and CSV export.
 - Settings controls reminder timing, the four sound themes, preview, resolution,
@@ -113,6 +120,13 @@ Both apps must preserve the same three reminder stages, 20-minute microbreak,
 valid-time rate formula, local history semantics, sound families, camera/privacy
 boundary, and bilingual terminology. Camera accuracy and platform packaging must
 be verified on the corresponding operating system and hardware.
+
+For [issue #3](https://github.com/yuejianli-z/Dryless/issues/3), check blinks
+after looking straight ahead, to either edge of the display, and during a
+change of gaze. Confirm that looking sideways alone does not count as a blink.
+Repeat with a strict closure threshold and verify that manual frame and time
+limits still apply. The Windows reference cases are in
+[`test_issue3_side_gaze.py`](../tests/test_issue3_side_gaze.py).
 
 ---
 
@@ -141,4 +155,7 @@ Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统�
 - 连续识别到用户在场 20 分钟后触发一次微休息。微休息优先于眨眼提醒，检测与数值记录继续。微休息音只在确认睁眼时播放，闭眼或失去追踪立即停音，恢复后不补播。
 - 监测、统计、设置三大模块，以及 CSV、本地历史、中英文切换和系统托盘或菜单栏
   快捷控制，在两端保持功能对应。
+- 数字等宽并固定小数点。睁眼时间显示到十分之一秒，确认眨眼立即归零。微休息倒计时每秒更新一次。持续追踪时，最近 60 秒的频率读数每秒最多更新两次，首次有值或失去有效数据时立即切换。Windows 进度条每秒刷新 20 次，圆环在 200 毫秒内平滑过渡。页面不可见时停动画。界面刷新节奏不改变检测、提醒或统计。
 - 自动悬停黑框不承载界面中已经明确显示的信息。
+
+针对 [#3](https://github.com/yuejianli-z/Dryless/issues/3)，请用真机分别验证正视、看向屏幕左右两侧和视线切换中的眨眼。单纯侧视不应计为眨眼。调低闭眼比例阈值后复测，并检查手动设置的连续帧数或最短时长是否仍然生效。Windows 的对照用例见 [侧视测试](../tests/test_issue3_side_gaze.py)。

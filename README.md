@@ -65,13 +65,17 @@ Simplified Chinese.
   A confirmed blink, a longer rest or an extended tracking loss starts a new
   interval. Time spent resting with your eyes closed or out of view is
   excluded from your blink rate. Reopening after a rest adds no blink.
+- If you glance toward the edge of the screen, **Side-view monitoring**
+  means Dryless can still track your eyes. When it detects someone at the
+  desk but cannot see their face, only the break timer keeps running.
 - In **Stats**, higher bubbles indicate faster blink rates. Larger bubbles
   mean more tracked time. Select a bubble to explore a shorter period.
   Hollow dots mark missing data. The dashed line shows your average for the
   selected range.
 - In **Settings → General**, choose System, Light, or Warm gray. If Dryless
   counts brief squints as blinks, open **Advanced detection** to set a minimum
-  closure time or a number of consecutive closed-eye samples. You can also
+  closure time or require 1–10 consecutive closed-eye samples. Try **Auto**
+  first if Dryless misses blinks when you look to the side. You can also
   check for updates in **General**.
 
 ## Screenshots

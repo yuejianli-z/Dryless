@@ -29,6 +29,10 @@ class MonitorMetrics(QWidget):
     # One foreground notification normally arrives every 50–70 ms. Never
     # advance indefinitely if the camera thread stalls between notifications.
     _MAX_LEAD = .10
+    _FRAME_MS = 50
+    _RATE_INTERVAL = .5
+    _RING_DURATION = .2
+    _RING_SCALE = 40
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -45,16 +49,72 @@ class MonitorMetrics(QWidget):
         self._field_widths = {}
         self._clock = QTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
-        self._clock.setInterval(16)
+        self._clock.setInterval(self._FRAME_MS)
         self._clock.timeout.connect(self._tick_elapsed)
         self._anchor = None
         self._last_painted = 0.
+        self._display_rate = None
+        self._next_rate_update = 0.
+        self._ring_transition = None
+        self._ring_clock = QTimer(self)
+        self._ring_clock.setTimerType(Qt.TimerType.PreciseTimer)
+        self._ring_clock.setInterval(self._FRAME_MS)
+        self._ring_clock.timeout.connect(self._tick_ring)
 
     def hideEvent(self, event):
         self._clock.stop()
         self._anchor = None
         self._last_painted = 0.
+        self._stop_ring()
+        self._next_rate_update = 0.
+        self._display_rate = self.rate
         super().hideEvent(event)
+
+    def _stop_ring(self):
+        self._ring_clock.stop()
+        self._ring_transition = None
+
+    def _arc_value(self, now):
+        target = min(self._RING_SCALE, self._display_rate or 0.)
+        if self._ring_transition is None:
+            return target
+        start, previous = self._ring_transition
+        t = min(1., max(0., (now - start) / self._RING_DURATION))
+        return previous + (target - previous) * t * (2 - t)
+
+    def _tick_ring(self):
+        if not self.isVisible() or self.window().isMinimized():
+            self._stop_ring()
+            return
+        if self._ring_transition is None or monotonic() >= self._ring_transition[0] + self._RING_DURATION:
+            self._stop_ring()
+        half = self.width() // 2
+        self.update(half, 0, self.width()-half, max(0, self.height()-54))
+
+    def _sync_rate(self):
+        # Keep the actual rolling calculation untouched. Only the visible
+        # reading is sampled, and unavailable data clears it immediately.
+        raw = self.rate
+        target = round(raw, 1) if raw is not None else None
+        live = (self.state.get('sample_time') is not None and self.isVisible()
+                and not self.window().isMinimized())
+        now = monotonic()
+        if not live or target is None:
+            self._stop_ring()
+            self._display_rate = target
+            self._next_rate_update = 0.
+            return
+        if now < self._next_rate_update or target == self._display_rate:
+            return
+        previous = self._arc_value(now)
+        animate = self._display_rate is not None and previous != min(self._RING_SCALE, target)
+        self._display_rate = target
+        self._next_rate_update = now + self._RATE_INTERVAL
+        if animate:
+            self._ring_transition = now, previous
+            self._ring_clock.start()
+        else:
+            self._stop_ring()
 
     def _tick_elapsed(self):
         if self._anchor is None or not self.isVisible() or self.window().isMinimized():
@@ -108,7 +168,8 @@ class MonitorMetrics(QWidget):
         self.ready, self.running, self.paused = ready, running, paused
         presence = state.get('presence')
         self.present = presence in ('face', 'person') if presence is not None else bool(state.get('face'))
-        value = self.rate
+        self._sync_rate()
+        value = self._display_rate
         # A blink can change the description without changing any painted value.
         description = _tr('最近 60 秒 ', 'Last 60 seconds ') + (
             f'{value:.1f} /min' if value is not None else _tr('暂无数据', 'No data'))
@@ -135,9 +196,9 @@ class MonitorMetrics(QWidget):
         # Changes below the displayed precision do not require repainting the
         # frequency ring or the 20-minute track. Retain exact values in state.
         key = (
-            ready, running, paused, round(value, 1) if value is not None else None,
+            ready, running, paused, value,
             self.present, state.get('alert_level'), state.get('microbreak_active'),
-            self.break_remaining, round(self.break_progress * self.width()),
+            self.break_remaining,
             config.NO_BLINK_ALERT_SEC, config.ALERT_INTERVAL_SEC, config.LANGUAGE, T.APPEARANCE,
         )
         elapsed = (state.get('no_blink'), state.get('reminder_elapsed'), state.get('total'))
@@ -236,23 +297,23 @@ class MonitorMetrics(QWidget):
         value_y = center_y-32
         unit_y = center_y+10
         unit_size = 13 if T.DARK and diameter >= 135 else 12
-        def reading(cx, value, places):
+        def reading(cx, value):
             if value is None:
                 text(QRectF(cx-half/2, value_y, half, 42), '—', numeral, T.C_TEXT, 500, center)
                 return
             # Center the two-integer template once. A new leading digit
             # grows left, never moving the point or fractional digits.
-            key = (numeral, places, self.devicePixelRatioF())
+            key = (numeral, self.devicePixelRatioF())
             if key not in self._field_widths:
                 metrics = QFontMetricsF(T.tabular_font(numeral, 500), self)
-                self._field_widths[key] = metrics.horizontalAdvance('00.' + '0' * places)
+                self._field_widths[key] = metrics.horizontalAdvance('00.0')
             right = cx + self._field_widths[key] / 2
             left = cx - half/2
-            number = f'{value:05.2f}' if places == 2 else f'{value:04.1f}'
+            number = f'{value:04.1f}'
             text(QRectF(left, value_y, right-left, 42), number, numeral, T.C_TEXT, 500,
                  Qt.AlignmentFlag.AlignRight)
 
-        reading(half / 2, seconds if active else None, 2)
+        reading(half / 2, seconds if active else None)
         text(QRectF(0, unit_y, half, 18), _tr('秒', 'seconds'), unit_size, align=center)
         bar_y = round(min(body_height-23, center_y + max(32., diameter*.30)))
         track(QRectF(0, bar_y, half, 5), self._progress(seconds), accent)
@@ -286,16 +347,17 @@ class MonitorMetrics(QWidget):
         # Arc is a frequency scale, not a progress/health percentage.
         ring = QRectF(half+24+(half-diameter)/2, center_y-diameter/2, diameter, diameter)
         text(QRectF(half+24, heading_y, half, 22), _tr('最近 60 秒', 'Last 60 seconds'), 14, weight=500, align=center)
-        value = self.rate
-        scale = 40
+        value = self._display_rate
+        arc = self._arc_value(monotonic())
+        scale = self._RING_SCALE
         self._ring_rect, self._ring_scale = ring, scale
         pen = QPen(rail, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, -270*16)
-        if value is not None and value > 0:
+        if value is not None and arc > 0:
             pen.setColor(_color(value, 16)); p.setPen(pen)
-            p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, round(-270*16*min(1., value/scale)))
-        reading(ring.center().x(), value, 1)
+            p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, round(-270*16*arc/scale))
+        reading(ring.center().x(), value)
         text(QRectF(ring.x(), unit_y, diameter, 18), _tr('次/分', 'blinks/min') if value is not None else (_tr('采集中', 'Collecting') if active else _tr('暂无数据', 'No data')), unit_size, align=center)
         text(QRectF(ring.center().x()-31, bar_y+8, 62, 17), f'0 — {scale}+', 12 if T.DARK else 11, T.C_TEXT2, align=center)
 
@@ -312,5 +374,6 @@ class MonitorMetrics(QWidget):
         elif not self.running or not self.present:
             caption = _tr('等待在场检测', 'Waiting for presence')
         text(QRectF(half, y, width-half, 23), caption, 13, align=Qt.AlignmentFlag.AlignRight)
-        track(QRectF(0, y+28, width, 5), 1. if micro else self.break_progress, T.BRAND if micro else T.CONTROL_FOCUS)
+        progress = 1. if micro else (PRESENCE_SECONDS-self.break_remaining)/PRESENCE_SECONDS
+        track(QRectF(0, y+28, width, 5), progress, T.BRAND if micro else T.CONTROL_FOCUS)
         p.end()
