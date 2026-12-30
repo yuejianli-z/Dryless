@@ -42,7 +42,7 @@ def run(app, output, camera=False):
                 early.append(second)
         check('microbreak-no-early-trigger', not early)
         check('microbreak-at-20-minutes', clock.update(True, 1200)['started'])
-        from blink_motion import BlinkMotion, OpenEyeClock
+        from blink_motion import BlinkMotion, EyeState, OpenEyeClock
         motion = BlinkMotion()
         side = (.216, .375)
         turn = [(.30, .30)] * 12 + [side] * 2 + [(.0648, .18)] + [side] * 10
@@ -53,15 +53,37 @@ def run(app, output, camera=False):
         check('closed-reacquisition-stays-quiet', motion.calibrating and not motion.valid)
         eyes = OpenEyeClock()
         for tick in range(71):
-            eyes.sample(tick / 10, True, True)
-        eyes.sample(7.1, False, False)
-        eyes.sample(7.2, True, True)
+            eyes.sample(tick / 10, EyeState.OPEN)
+        eyes.sample(7.1, EyeState.ABSENT)
+        eyes.sample(7.2, EyeState.OPEN)
         check('eyes-missing-freezes-timer', abs(eyes.elapsed - 7.) < 1e-8)
         for tick in range(73, 83):
-            eyes.sample(tick / 10, True, False)
-        check('eyes-rest-suppresses-reminders', eyes.resting and not eyes.running and eyes.elapsed == 0.)
-        eyes.sample(8.3, True, True)
-        check('eyes-fresh-start', eyes.running and not eyes.resting and eyes.elapsed == 0.)
+            eyes.sample(tick / 10, EyeState.CLOSED if tick < 81 else EyeState.RESTING)
+        check('eyes-rest-suppresses-reminders', not eyes.running and eyes.elapsed == 0.)
+        eyes.sample(8.3, EyeState.OPEN)
+        check('eyes-fresh-start', eyes.running and eyes.elapsed == 0.)
+        from live_metrics import ObservedBlinkWindows
+        clock = OpenEyeClock()
+        motion = BlinkMotion()
+        windows = ObservedBlinkWindows(0.)
+        hits = 0
+        for i, pair in enumerate([(.08, .08)] * 100 + [(.30, .30)] * 50 +
+                                 [(.08, .08)] * 650 + [(.30, .30)] +
+                                 [(.08, .08)] * 2 + [(.30, .30)]):
+            now = i / 10
+            hit = motion.sample(now, pair, .60, 0)
+            hits += hit
+            clock.sample(now, motion.state, hit)
+            live = windows.sample(now, motion.state, hit)
+            if i == 99:
+                check('cold-closed-no-alert', motion.state == EyeState.CALIBRATING
+                      and not clock.running and live['valid_seconds'] == 0.)
+            if i == 799:
+                check('rest-no-exposure', motion.state == EyeState.RESTING
+                      and live['valid_seconds'] == 0. and live['rate'] is None)
+            if i == 800:
+                check('wake-no-blink', clock.running and clock.elapsed == 0. and hits == 0)
+        check('first-real-blink-after-rest', hits == live['blinks'] == 1 and clock.elapsed == 0.)
         from PyQt6.QtGui import QFontDatabase
         for family in ('Dryless Sans', 'Dryless CJK'):
             check('font:' + family, family in QFontDatabase.families())

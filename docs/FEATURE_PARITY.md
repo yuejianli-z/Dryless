@@ -31,6 +31,16 @@ between the main window and the system menu.
 
 ## Blink measurement
 
+- Give the timer, history and monitor one shared observation per sample.
+  Distinguish no face, calibrating, eyes unclear, open, closed and resting.
+  A blink is an event on reopening. An uncertain reading is never proof of
+  closure. While calibrating, learn each eye's open level from stable readings.
+  For very low readings require a bilateral dip and recovery before arming.
+  A calibration gesture never counts as a blink.
+- Stop cues immediately on closure. At 800 ms of continuous closure, count
+  the entire interval as rest, including the first 800 ms. Discard pending
+  exposure on tracking loss. Reopening after rest starts fresh without a
+  blink. A verified short blink retains its tracked time across minute edges.
 - A qualifying bilateral closure followed by reopening counts once. Automatic
   detection, a minimum dwell time, and 1–10 consecutive closed samples are
   alternatives. Failed frames interrupt the sample count. Never interpolate
@@ -58,8 +68,8 @@ between the main window and the system menu.
 - Reset on a confirmed blink, 800 ms of observed bilateral closure, 750 ms
   without a valid eye observation, pause/resume or a microbreak boundary.
   The first valid open sample starts a fresh interval after a reset.
-  Blink counts and the live rate use separate observations. A missing sample
-  alone never counts as a blink. The timing limits are application heuristics.
+  If tracking disappears after closure, discard the old timer without
+  inventing a blink. The timing limits are application heuristics.
 - When a reading is too ambiguous to establish that the eyes are open,
   hold the timer even if the blink did not qualify. Alternating closed and
   missing readings expire old progress after 1.55 seconds without a reliable
@@ -75,7 +85,9 @@ between the main window and the system menu.
 - A single cancellable audio channel prevents overlapping reminders.
 - Continuous detected presence triggers one microbreak prompt after 20 minutes.
   It has one fixed sound, temporarily takes priority over blink reminders, and
-  does not interrupt blink measurement or numeric history.
+  does not interrupt blink measurement or numeric history. Play the sound
+  only on confirmed open eyes. Stop it on closure or loss of tracking and
+  do not replay it on return.
 
 ## Monitor, statistics, and settings
 
@@ -104,7 +116,9 @@ Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统�
 保存；本地只保留设置和按分钟记录的数值历史。
 
 - 隐藏预览、暂停提醒、静音和关闭摄像头是四个独立操作。
+- 监测界面、提醒和统计共用每次识别的状态。区分无人脸、校准中、看不清眼睛、睁眼、闭眼、闭眼休息。左右眼分别校准。初始开度很低时，等待双眼同步闭合再恢复，校准动作不计眨眼。
 - 双眼闭合达到条件再睁开计一次。支持自动判断、最短时长或连续闭眼 1–10 个有效采样帧。丢帧中断连续闭眼帧数，无效识别时间不进入频率分母。
+- 刚闭眼即停止提醒。短暂闭眼后确认睁开，保留这段有效时间。闭眼持续 800 毫秒则将整段休息时间排除，含最初的 800 毫秒。休息后睁眼或闭眼后丢失追踪，清除旧计时，不补记眨眼。20 分钟在场计时独立，微休息音只在确认睁眼时播放，闭眼或失去追踪立即停音，恢复后不补播。
 - 左右眼分别校准。快速转头时，自动模式会用 250 毫秒内新角度连续两次稳定的睁眼读数复核刚才的双眼收拢动作。丢失追踪、更改设置或超时就放弃复核。手动帧数与时长模式仍须满足用户设定的条件。
 - 提醒只累计相邻两次均有效睁眼且相隔不超过 250 毫秒的时间。闭眼或丢失追踪立即停止眨眼提示，短暂丢帧期间停表，恢复后不补时、不重复播放同一档。
 - 确认眨眼、持续闭眼 800 毫秒、连续 750 毫秒没有有效眼部读数、切换暂停或进入及退出微休息时，重新计时。恢复后从首个有效睁眼样本开始。缺帧不会自动补记眨眼。

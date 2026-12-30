@@ -11,7 +11,7 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision as mp_vision
 
 import config
-from blink_motion import BlinkMotion
+from blink_motion import BlinkMotion, EyeState
 
 _FACE_MODEL = str(Path(__file__).resolve().with_name("face_landmarker.task"))
 LEFT_EYE_IDX = [362, 385, 387, 263, 373, 380]
@@ -107,7 +107,7 @@ class BlinkDetector:
         self.needs_fast_sample = False
         self.last_blink_time = None
         self.current_openness = 0.
-        self._is_open = True
+        self._is_open = False
         self._ratio = None
 
     def _detect(self, image):
@@ -145,13 +145,17 @@ class BlinkDetector:
         return False
 
     @property
+    def eye_state(self):
+        return self._motion.state
+
+    @property
     def reminder_valid(self):
-        return self.measurement_valid and not self._motion.uncertain
+        return self.eye_state in (EyeState.OPEN, EyeState.CLOSED, EyeState.RESTING)
 
     def tracking_lost(self, now):
         """A failed read breaks closure evidence, unlike a deliberate stride."""
         self._motion.sample(now, None, config.BLINK_RATIO_THRESHOLD,
-                            config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES)
+                            config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES, face_present=False)
         self.face_detected = self.measurement_valid = self.calibrating = False
         self.last_blink_time = self._ratio = None
         self._is_open = False
@@ -179,7 +183,8 @@ class BlinkDetector:
                 self.current_openness = sum(eyes) / 2
 
         blinked = self._motion.sample(now, eyes, config.BLINK_RATIO_THRESHOLD,
-                                      config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES)
+                                      config.MIN_CLOSED_MS, config.MIN_CLOSED_FRAMES,
+                                      face_present=self.face_detected)
         if blinked:
             self.blink_count += 1
         if blinked or not self.measurement_valid or not self._motion.valid or self.last_blink_time is None:
@@ -187,7 +192,7 @@ class BlinkDetector:
         self.measurement_valid = self._motion.valid
         self.calibrating = self._motion.calibrating
         self.needs_fast_sample = self._motion.fast
-        self._is_open = self._motion.open
+        self._is_open = self.eye_state == EyeState.OPEN
         self._ratio = self._motion.ratio
         if eyes and (self.measurement_valid or self.calibrating):
             for _, span, points in (left, right):
@@ -198,7 +203,8 @@ class BlinkDetector:
                     rect = (x, y, int(span * 1.1), int(span * .58))
                     self._rois.append((rect, _roi(frame, rect)))
                 if draw:
-                    color = (74, 161, 78) if self._is_open else (179, 68, 68)
+                    color = ((74, 161, 78) if self._is_open else
+                             (179, 68, 68) if self.reminder_valid else (144, 147, 145))
                     cv2.polylines(frame, [np.array(points, dtype=np.int32)],
                                   True, color, 1, cv2.LINE_AA)
 
@@ -208,6 +214,7 @@ class BlinkDetector:
             "baseline": sum(baseline) / 2 if baseline else None,
             "ratio": self._ratio,
             "is_open": self._is_open,
+            "eye_state": self.eye_state.value,
             "calibrating": self.calibrating,
         }
         return frame, blinked, max(0., now - self.last_blink_time), debug

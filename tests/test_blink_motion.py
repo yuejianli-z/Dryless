@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from blink_motion import BlinkMotion
+from blink_motion import BlinkMotion, EyeState
 
 
 OPEN = (.30, .30)
@@ -66,7 +66,9 @@ class MotionTests(unittest.TestCase):
             self.assertFalse(self.motion.open)
             self.assertEqual(self.motion.fast, i/15 < .35)
         self.assertEqual(self.motion.baselines, OPEN)
-        self.assertTrue(self.motion.sample(9, OPEN, .4, 0))
+        self.assertEqual(self.motion.state, EyeState.RESTING)
+        self.assertFalse(self.motion.sample(9, OPEN, .4, 0))
+        self.assertEqual(self.motion.state, EyeState.OPEN)
 
     def test_squint_does_not_stick_in_closed_state(self):
         self.warm()
@@ -83,7 +85,12 @@ class MotionTests(unittest.TestCase):
             self.assertFalse(motion.valid)
         for i in range(30, 40):
             self.assertFalse(motion.sample(i/15, (.065, .068), .4, 0))
+        self.assertEqual(motion.state, EyeState.CALIBRATING)
+        for i, pair in enumerate([(.015,.018)] * 2 + [(.065,.068)] * 2, 40):
+            self.assertFalse(motion.sample(i/15, pair, .4, 0))
         self.assertTrue(motion.valid)
+        self.assertFalse(motion.sample(44/15, (.015,.018), .4, 0))
+        self.assertTrue(motion.sample(45/15, (.065,.068), .4, 0))
 
     def test_tracking_loss_or_changed_parameters_discard_pending_blink(self):
         for invalid in (None, (.20, math.nan), (.99, .01), (-.12, .19)):
@@ -104,6 +111,9 @@ class MotionTests(unittest.TestCase):
         self.warm()
         for i in range(10):
             self.assertFalse(self.motion.sample(40 + i / 20, (.08, .075), .4, 0))
+        self.assertEqual(self.motion.state, EyeState.CALIBRATING)
+        for i, pair in enumerate([(.02,.017)] * 2 + [(.08,.075)] * 2, 10):
+            self.assertFalse(self.motion.sample(40 + i/20, pair, .4, 0))
         self.assertTrue(self.motion.valid)
         self.assertEqual(self.motion.baselines, (.08, .075))
 

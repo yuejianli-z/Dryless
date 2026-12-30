@@ -95,12 +95,53 @@ try:
         geometries.append((metrics.geometry().getRect(),screen._state_section.geometry().getRect()))
         check(lang+' ring fits',metrics.rect().contains(metrics._ring_rect.toAlignedRect()))
         check(lang+' ring clears break',metrics._ring_rect.bottom()<metrics._break_rect.top())
+        opened=dict(base,eye_state='open',measurement_valid=True,alert_level=-1)
+        w._on_stats(opened)
+        changes=QSignalSpy(screen.statusChanged)
+        w._on_stats(dict(opened,eye_state='closed',eye_open=False,alert_level=2))
+        check(lang+' short closure retains rate and hides stale alert',
+              metrics.rate==45 and not w.alert_strip.isVisible())
+        w._on_stats(opened)
+        check(lang+' normal blink does not switch monitor or sidebar status',len(changes)==0)
+        for eyes,zh,en in (
+            ('absent','未识别到人脸','No face detected'),
+            ('unknown','暂时看不清眼睛','Eyes not in clear view'),
+            ('calibrating','正在校准','Calibrating'),
+            ('resting','闭眼休息中','Resting'),
+        ):
+            expected=zh if lang=='zh' else en
+            snapshot=dict(base,eye_state=eyes,face=eyes!='absent',eye_open=False,
+                          measurement_valid=eyes=='resting',calibrating=eyes=='calibrating',
+                          resting=eyes=='resting',no_blink=0,reminder_elapsed=0)
+            w._on_stats(snapshot);app.processEvents()
+            check(f'{lang} {eyes} shared status without blink alerts',
+                  screen._status_lbl.text()==w.sidebar._face_label.text()==expected
+                  and not w.alert_strip.isVisible() and metrics.blink_progress==0)
+            body=screen._message_body
+            check(f'{lang} {eyes} fits fixed layout',
+                  all(lbl.fontMetrics().horizontalAdvance(expected)<=lbl.contentsRect().width()+1
+                      for lbl in (screen._status_lbl,w.sidebar._face_label))
+                  and body.heightForWidth(body.width())<=body.height()+1
+                  and (metrics.geometry().getRect(),screen._state_section.geometry().getRect())==geometries[-1])
+            if eyes=='calibrating':
+                check(lang+' calibration guidance',('自然睁眼' if lang=='zh' else 'Open your eyes naturally') in body.text())
+            if eyes=='resting':
+                check(lang+' rest guidance',('不会提醒眨眼' if lang=='zh' else 'No blink reminders') in body.text())
+            w._on_stats(dict(snapshot,microbreak_active=True))
+            check(f'{lang} {eyes} preserves microbreak',
+                  screen._status_lbl.text()==('该起来活动一下了' if lang=='zh' else 'Time to move'))
+            w.setPaused(True);w._on_stats(snapshot)
+            check(f'{lang} {eyes} preserves pause',screen._status_key==w.sidebar._status_key=='paused')
+            w.setPaused(False)
     check('language does not move metrics',geometries[0]==geometries[1])
+    screen.update_state(dict(base,eye_state='unknown',measurement_valid=True))
+    check('explicit uncertainty overrides a measurable eye ratio',
+          screen._status_key=='waiting' and metrics.rate is None and metrics.blink_progress==0)
     w._on_stats(dict(base, measurement_valid=False, calibrating=True, alert_level=2))
     check('calibration shown separately',screen._status_lbl.text()=='Calibrating' and not w.alert_strip.isVisible())
     w._on_stats(dict(base, measurement_valid=False, calibrating=False, alert_level=2))
     check('face present but eyes unclear stops blink alerts',
-          screen._status_lbl.text()=='Eyes not in view' and not w.alert_strip.isVisible()
+          screen._status_lbl.text()=='Eyes not in clear view' and not w.alert_strip.isVisible()
           and metrics.rate is None and metrics.blink_progress==0 and metrics.break_progress==.25)
     with patch.object(screen.trend,'setData',wraps=screen.trend.setData) as refresh:
         w._on_stats(base)

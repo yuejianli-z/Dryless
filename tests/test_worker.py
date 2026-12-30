@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 from PyQt6.QtCore import QCoreApplication
+from blink_motion import EyeState
 
 
 class WorkerTest(unittest.TestCase):
@@ -37,7 +38,8 @@ class WorkerTest(unittest.TestCase):
         self.addCleanup(self.config.stop)
 
     def sample(self, second, valid=True, eye_open=True):
-        return self.worker._update_reminders(True, False, second, valid, eye_open)
+        state = EyeState.OPEN if eye_open else EyeState.CLOSED
+        return self.worker._update_reminders(state if valid else EyeState.UNKNOWN, False, second)
 
     def open_until(self, start, end):
         for i in range(start * 10, end * 10):
@@ -54,11 +56,11 @@ class WorkerTest(unittest.TestCase):
         self.sample(78)
         self.assertEqual(self.events, [0])
 
-    def test_microbreak_does_not_depend_on_eyes(self):
+    def test_presence_continues_but_microbreak_stays_quiet_on_unreliable_eyes(self):
         for i in range(1201):
             level, micro = self.sample(i, valid=False)
         self.assertTrue(micro['started'])
-        self.worker._alert.play_microbreak.assert_called_once()
+        self.worker._alert.play_microbreak.assert_not_called()
         self.assertFalse(self.events)
         self.open_until(1201, 1238)
         self.assertFalse(self.events)
@@ -119,11 +121,12 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(self.events, [0])
         self.worker._alert.reset_mock()
         for i in range(90, 200):
-            level, _ = self.sample(i / 10, eye_open=False)
+            state = EyeState.CLOSED if i < 98 else EyeState.RESTING
+            level, _ = self.worker._update_reminders(state, False, i / 10)
             self.assertEqual(level, -1)
         self.worker._alert.stop.assert_called_once()
         self.worker._alert.check_and_alert.assert_not_called()
-        self.assertTrue(self.worker._open_clock.resting)
+        self.assertEqual(self.worker._reminder_elapsed, 0.)
         self.open_until(20, 28)
         self.assertEqual(self.events, [0])
         self.sample(28)
@@ -135,6 +138,23 @@ class WorkerTest(unittest.TestCase):
         self.assertTrue(micro['started'])
         self.worker._alert.play_microbreak.assert_not_called()
         self.assertFalse(self.events)
+
+    def test_microbreak_sound_stops_on_loss_of_open_eyes_and_never_replays(self):
+        for state in (EyeState.CLOSED, EyeState.RESTING, EyeState.UNKNOWN, EyeState.ABSENT):
+            with self.subTest(state=state):
+                worker = self.ui.DetectorWorker()
+                worker._alert = Mock()
+                for second in range(1201):
+                    _, micro = worker._update_reminders(EyeState.OPEN, False, second)
+                self.assertTrue(micro['started'])
+                worker._alert.play_microbreak.assert_called_once()
+                worker._alert.stop.reset_mock()
+                for i, sample in enumerate([state, state, EyeState.OPEN], 1):
+                    level, micro = worker._update_reminders(sample, False, 1200 + i / 10)
+                    self.assertEqual(level, -1)
+                    self.assertTrue(micro['active'])
+                worker._alert.stop.assert_called_once()
+                worker._alert.play_microbreak.assert_called_once()
 
     def test_directional_blinks_reset_alerts(self):
         from blink_motion import BlinkMotion
@@ -152,7 +172,7 @@ class WorkerTest(unittest.TestCase):
                         blink = motion.sample(now, eyes, .4, 0)
                         if blink:
                             count += 1
-                        worker._update_reminders(True, blink, now, motion.valid, motion.open)
+                        worker._update_reminders(motion.state, blink, now)
                     self.assertEqual((count, alerts), (8, []))
 
     def test_reacquiring_closed_eyes_or_uncertain_dips_cannot_trigger_alerts(self):
@@ -168,8 +188,7 @@ class WorkerTest(unittest.TestCase):
                 now = i / 15
                 blink = motion.sample(now, eyes, .40, 0)
                 self.assertFalse(blink)
-                worker._update_reminders(eyes is not None, blink, now,
-                                         motion.valid and not motion.uncertain, motion.open)
+                worker._update_reminders(motion.state, blink, now)
             self.assertFalse(self.events)
             self.assertTrue(motion.valid and motion.open)
             self.assertGreater(worker._reminder_elapsed, .5)

@@ -48,8 +48,8 @@ class Detector:
   self.instances.append(self)
  measurement_valid=True
  @property
- def reminder_valid(self):
-  return self.measurement_valid
+ def eye_state(self):
+  return ui.EyeState.OPEN if self.measurement_valid else ui.EyeState.ABSENT
  needs_fast_sample=False
  calibrating=False
  def should_sample(self,frame):return False

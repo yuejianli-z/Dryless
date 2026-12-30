@@ -1,10 +1,22 @@
 """Time-based blink recognition, independent of the camera and UI."""
 from collections import deque
+from enum import Enum
 import math
 
 
 _REOPEN_MARGIN = .15
 _CALIBRATION_SAMPLES = 8
+
+
+class EyeState(str, Enum):
+    """One decision per observation. A blink is an event on return to OPEN."""
+
+    ABSENT = "absent"
+    CALIBRATING = "calibrating"
+    UNKNOWN = "unknown"
+    OPEN = "open"
+    CLOSED = "closed"
+    RESTING = "resting"
 
 
 class OpenEyeClock:
@@ -18,41 +30,41 @@ class OpenEyeClock:
 
     def __init__(self):
         self.elapsed = 0.
-        self.running = self.resting = self.restarted = False
-        self._last = self._last_valid = self._closed_at = None
-        self._last_open = None
+        self.running = self.restarted = False
+        self._last = self._last_valid = self._last_open = None
+        self._state = EyeState.ABSENT
+        self._closed_at = None
 
-    def sample(self, now, valid, eye_open, blinked=False, reset=False):
-        previous = self._last
-        dt = 0. if previous is None else now - previous
-        contiguous = previous is not None and 0 < dt <= self.MAX_SPAN
+    def sample(self, now, state, blinked=False, reset=False):
+        dt = 0. if self._last is None else now - self._last
+        contiguous = 0 < dt <= self.MAX_SPAN
         lost = self._last_valid is not None and now - self._last_valid >= self.LOST
-        # Alternating closed and missing readings can indefinitely interrupt
-        # both timers. Expire old progress without inferring a blink or rest.
+        # If the reopening was hidden, discard the old countdown. This is
+        # deliberately independent of whether a blink can be counted.
+        observed = state in (EyeState.OPEN, EyeState.CLOSED)
+        interrupted = self._state == EyeState.CLOSED and (not observed or dt > self.MAX_SPAN)
+        # Reopening can arrive exactly at the rest boundary, without any
+        # intervening frame classified as RESTING.
+        ended_rest = (self._closed_at is not None and state == EyeState.OPEN
+                      and now - self._closed_at >= self.REST - 1e-9)
+        if state != EyeState.CLOSED:
+            self._closed_at = None
+        elif self._closed_at is None or dt > self.MAX_SPAN:
+            self._closed_at = now
         stale = (self.elapsed > 0 and self._last_open is not None
                  and now - self._last_open >= self.MAX_IDLE)
-        self.restarted = reset or blinked or lost or stale or dt < 0
+        self.restarted = (reset or blinked or lost or stale or interrupted or ended_rest or dt < 0
+                          or (state == EyeState.RESTING and self._state != state))
         if self.restarted:
             self.elapsed = 0.
-            self._last_valid = self._closed_at = None
-            self._last_open = None
+            self._last_valid = self._last_open = None
         was_open = self.running
-        self._last = now
-        self.running = bool(valid and eye_open)
+        self._state, self._last = state, now
+        self.running = state == EyeState.OPEN
         if self.running:
             self._last_open = now
-        self.resting = False
-        if valid:
+        if observed:
             self._last_valid = now
-        if not valid or eye_open:
-            self._closed_at = None
-        else:
-            if self._closed_at is None or dt > self.MAX_SPAN:
-                self._closed_at = now
-            if now - self._closed_at >= self.REST - 1e-9:
-                self.resting = True
-                self.restarted = self.restarted or self.elapsed > 0.
-                self.elapsed = 0.
         if was_open and self.running and contiguous and not self.restarted:
             self.elapsed += dt
 
@@ -66,7 +78,13 @@ class BlinkMotion:
         self.baselines = None
         self._prior_open = None
         self._dip = None
-        self.uncertain = False
+        self.state = EyeState.CALIBRATING
+        self._armed = False
+        self._shut_since = None
+        self._uncertain_since = None
+        self._startup = deque(maxlen=_CALIBRATION_SAMPLES)
+        self._narrow_ref = self._narrow_dip = None
+        self._narrow_confirmed = False
         self._last = None
         self._settings = None
         self._fast_since = None
@@ -91,6 +109,59 @@ class BlinkMotion:
             # Sorting two short buffers is cheaper than constructing two arrays.
             index = round((len(self._history[0]) - 1) * .8)
             self.baselines = tuple(sorted(h)[index] for h in self._history)
+
+    def _clear_startup(self):
+        self._startup.clear()
+        self._narrow_ref = self._narrow_dip = None
+        self._narrow_confirmed = False
+
+    def _calibrate(self, now, eyes):
+        """A static narrow opening alone cannot establish an awake baseline."""
+        # For naturally narrow eyes require a stable level, a bilateral dip,
+        # then a return to that level. The calibration motion never counts.
+        if self._narrow_ref is not None:
+            ref = self._narrow_ref
+            if now - self._narrow_dip >= OpenEyeClock.REST:
+                self._clear_startup()
+            elif self._narrow_confirmed and all(.80 * b <= v <= 1.20 * b for v, b in zip(eyes, ref)):
+                self._startup.append(eyes)
+                if len(self._startup) >= 2:
+                    for _ in range(_CALIBRATION_SAMPLES):
+                        self._learn(ref)
+                    self._clear_startup()
+                    return True
+                return False
+            elif all(v < .65 * b for v, b in zip(eyes, ref)):
+                self._narrow_confirmed = True
+                self._startup.clear()
+                return False
+            else:
+                self._clear_startup()
+
+        if len(self._startup) == _CALIBRATION_SAMPLES:
+            ref = self._startup[0]
+            if all(v < .50 * b for v, b in zip(eyes, ref)):
+                self._narrow_ref, self._narrow_dip = ref, now
+                self._startup.clear()
+                return False
+        if min(eyes) < .055:
+            self._startup.clear()
+            return False
+        if self._startup and any(abs(v - b) > .25 * b for v, b in zip(eyes, self._startup[0])):
+            self._startup.clear()
+        self._startup.append(eyes)
+        if len(self._startup) < _CALIBRATION_SAMPLES:
+            return False
+        # These image-space ratios are conservative startup heuristics.
+        # A single high outlier must not unlock a sustained low reading.
+        if self._prior_open and all(v < .60 * b for v, b in zip(eyes, self._prior_open)):
+            return False
+        if not all(min(pair) >= .10 and max(pair) >= .15 for pair in self._startup):
+            return False
+        for pair in self._startup:
+            self._learn(pair)
+        self._clear_startup()
+        return True
 
     def _learn_pose(self, eyes):
         """Replace both baselines together after a stable change of gaze."""
@@ -118,23 +189,32 @@ class BlinkMotion:
         # pose outlier must never change the ordinary closure/reopen gates.
         if self._dip is None or len(self._pose) < 2 or now <= self._dip[0]:
             return False
-        lo, hi = sorted(v / min(a, b) for v, a, b in
+        # Average the two stable observations. Picking the smaller of each
+        # pair biases both ratios upward when landmarks jitter. Keep the
+        # bilateral cap even when one eye clearly crosses the threshold.
+        lo, hi = sorted(2 * v / (a + b) for v, a, b in
                         zip(self._dip[2], self._pose[-2], self._pose[-1]))
-        return hi < min(.90, threshold + .12) and (lo + hi) / 2 < threshold
+        deep = (lo + hi) / 2 < threshold or lo < .85 * threshold
+        return hi < min(.90, threshold + .12) and deep
 
-    def sample(self, now, eyes, threshold, min_ms, min_frames=0):
+    def sample(self, now, eyes, threshold, min_ms, min_frames=0, *, face_present=True):
         """Confirm on reopening. A positive frame count replaces the time gate."""
         gap = 0 if self._last is None else now - self._last
         if min_frames:
             min_ms = 0
         settings = (threshold, min_ms, min_frames)
-        if gap > .25 or gap < 0 or settings != self._settings:
+        if gap > OpenEyeClock.MAX_SPAN or gap < 0 or settings != self._settings:
             self._reset_closure()
             self._pose.clear()
+            self._clear_startup()
+            self._armed = False
+            self._shut_since = None
+            self._uncertain_since = None
             self._dip = None
             self._fast_since = None
-        if gap == 0:
+        if gap == 0 and self._last is not None:
             self._dip = None
+            self._clear_startup()
         if gap >= OpenEyeClock.LOST or gap < 0:
             if self.baselines is not None:
                 self._prior_open = self.baselines
@@ -144,27 +224,25 @@ class BlinkMotion:
                 h.clear()
             self.baselines = None
         self._settings = settings
-        self.valid = self.calibrating = self.fast = self.uncertain = False
+        self.valid = self.calibrating = self.fast = False
         self.ratio = None
-        if (not math.isfinite(now) or eyes is None or len(eyes) != 2
+        if (not face_present or not math.isfinite(now) or eyes is None or len(eyes) != 2
                 or not all(math.isfinite(v) and 0 <= v <= .80 for v in eyes)):
             self._reset_closure()
             self._pose.clear()
+            self._clear_startup()
+            self.state = EyeState.UNKNOWN if face_present else EyeState.ABSENT
+            self._armed = False
+            self._shut_since = None
+            self._uncertain_since = None
             self._dip = None
             self._fast_since = None
             return False
 
         self._last = now
         if self.baselines is None:
-            # After a brief tracking loss, do not learn a new open baseline
-            # from a user who has come back with both eyes still closed.
-            if self._prior_open and all(v < .60 * ref for v, ref in zip(eyes, self._prior_open)):
-                self.calibrating = True
-                return False
-            # Do not calibrate on closed eyelids or a zero denominator.
-            if min(eyes) >= .055:
-                self._learn(eyes)
-            if self.baselines is None:
+            if not self._calibrate(now, eyes):
+                self.state = EyeState.CALIBRATING
                 self.calibrating = True
                 return False
             self._prior_open = None
@@ -177,8 +255,8 @@ class BlinkMotion:
         # at center. Require stable opposing motion, never a lone sample
         # or a bilateral squint. A gaze change may span a blink, so check
         # before deciding if the eyes have reopened under the old pose.
-        if (.55 <= low < .85 and 1.10 <= high < 1.90
-                and self.ratio >= .88 and min(eyes) >= .055):
+        if (.45 <= low < .85 and 1.10 <= high < 1.90
+                and self.ratio >= .80 and min(eyes) >= .055):
             if self._learn_pose(eyes):
                 low, high = sorted(v / b for v, b in zip(eyes, self.baselines))
                 self.ratio = (low + high) / 2
@@ -189,8 +267,12 @@ class BlinkMotion:
         # A foreshortened eye can read slightly higher when looking sideways.
         # Require substantial movement of BOTH eyes. A wink must not qualify.
         margin = max(low - threshold, high - min(.90, threshold + .12))
+        if low < .45 and high >= .72:
+            # Even a permissive user threshold cannot turn a wink or an
+            # obscured eye into evidence that BOTH eyes have closed.
+            margin = max(0., margin)
         closed = margin < 0
-        reopened = low >= min(.95, threshold + _REOPEN_MARGIN)
+        reopened = low >= min(.95, threshold + _REOPEN_MARGIN) or len(self._pose) >= 2
         # A different gaze may leave the eyes between the two thresholds.
         # Allow a sustained recovery even when one eye no longer reaches its
         # former full-open reading. Never teach the baseline a closed value.
@@ -249,14 +331,44 @@ class BlinkMotion:
             self._reset_closure()
             if low >= .8 and not self._pose:
                 self._learn(eyes)
-        # A strict blink gate can reject a dip without proving eyes are open.
-        # Keep the measured sample for rate statistics, but pause reminders.
-        self.uncertain = self.open and high < .72 and self.ratio < .60
+        # A failure to meet the blink gate does not prove the eyes are open.
+        # In particular a very asymmetric reading is not evidence of rest.
+        ambiguous = low < .45 or (low < threshold and self.ratio < .60)
+        if closed:
+            state = EyeState.CLOSED
+        elif ambiguous or not self.open:
+            state = EyeState.UNKNOWN
+        else:
+            state = EyeState.OPEN
+        was_rest = (self._shut_since is not None
+                    and now - self._shut_since >= OpenEyeClock.REST - 1e-9)
+        if state == EyeState.CLOSED:
+            if self._shut_since is None:
+                self._shut_since = now
+            elif was_rest:
+                state = EyeState.RESTING
+        else:
+            self._shut_since = None
+        if state != EyeState.UNKNOWN:
+            self._uncertain_since = None
+        elif self._uncertain_since is None:
+            self._uncertain_since = now
+        elif now - self._uncertain_since >= OpenEyeClock.MAX_SPAN:
+            # Do not keep a pending blink armed through an extended occlusion.
+            self._armed = self._qualified = False
+            self._dip = None
+        if was_rest:
+            self._armed = False
+            self._dip = None
+        blink = blink and self._armed and state == EyeState.OPEN
+        if state == EyeState.OPEN:
+            self._armed = True
+        self.state = state
         self._last_margin = margin
 
         # Spend extra detections only around transitions. During a sustained
         # squint/closure, inexpensive ROI checks still catch the reopening.
-        if not self.open or (low < .78 and high < .94):
+        if not self.open or self._dip is not None or (low < .78 and high < .94):
             if self._fast_since is None or (closed and self._closed_at == now):
                 self._fast_since = now
             self.fast = now - self._fast_since < .35

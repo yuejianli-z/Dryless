@@ -25,6 +25,19 @@ def _tr(zh, en):
     return zh if str(config.LANGUAGE).lower().startswith("zh") else en
 
 
+def _eye_state(state):
+    """Use the detector's decision, with a fallback for older snapshots."""
+    if state.get("eye_state") is not None:
+        return state["eye_state"]
+    if not state.get("face"):
+        return "absent"
+    if not state.get("measurement_valid", state.get("eye_ratio") is not None):
+        return "calibrating" if state.get("calibrating", "measurement_valid" not in state) else "unknown"
+    if state.get("resting"):
+        return "resting"
+    return "open" if state.get("eye_open", True) else "closed"
+
+
 def _font(size=13, bold=False, weight=None):
     font = T.ui_font()
     font.setFamilies([T.FONT_UI] + T.FONT_FB)
@@ -520,10 +533,12 @@ class MonitorScreen(QWidget):
     def _render_state(self):
         state = self._last_state or {}
         running = self._camera_state == "running" and not self._error
-        face = running and bool(state.get("face"))
-        ready = face and bool(state.get("measurement_valid", state.get("eye_ratio") is not None))
+        eyes = _eye_state(state)
+        # A short closure keeps the normal status and rate visible, without a cue.
+        ready = running and eyes in ("open", "closed", "resting")
         micro_active = running and bool(state.get("microbreak_active")) and not self._paused
-        level = max(-1, min(2, int(state.get("alert_level", -1)))) if ready and not self._paused and not micro_active else -1
+        can_alert = running and eyes == "open" and not self._paused and not micro_active
+        level = max(-1, min(2, int(state.get("alert_level", -1)))) if can_alert else -1
         if self._camera_state == "stopping":
             status_key, status = "waiting", _tr("正在关闭摄像头", "Stopping camera")
             body = _tr("正在释放设备，画面与提醒已停止。", "Releasing the device. Preview and reminders have stopped.")
@@ -537,24 +552,24 @@ class MonitorScreen(QWidget):
         elif self._camera_state == "starting" or self._last_state is None:
             status_key, status = "waiting", _tr("正在连接摄像头", "Connecting camera")
             body = _tr("检测就绪后开始记录眨眼。", "Blink recording starts when detection is ready.")
+        elif self._paused:
+            status_key, status = "paused", _tr("提醒已暂停", "Alerts paused")
+            body = _tr("检测到的眨眼仍会记录。", "Detected blinks are still recorded.")
         elif micro_active:
             status_key, status = "detected", _tr("该起来活动一下了", "Time to move")
             body = _tr(f"已连续在场 {PRESENCE_MINUTES} 分钟，起来活动一下吧。", f"You’ve been here for {PRESENCE_MINUTES} minutes. Take a short walk.")
-        elif not face:
+        elif eyes == "absent":
             status_key, status = "no_face", _tr("未识别到人脸", "No face detected")
             body = _tr("请正对摄像头，识别人脸后继续监测。", "Face the camera to resume monitoring.")
-        elif not ready and state.get("calibrating", "measurement_valid" not in state):
+        elif eyes == "calibrating":
             status_key, status = "waiting", _tr("正在校准", "Calibrating")
-            body = _tr("请自然睁眼，正在准备监测。", "Keep your eyes open naturally while monitoring gets ready.")
+            body = _tr("请自然睁眼，轻眨一次。", "Open your eyes naturally and blink once.")
         elif not ready:
-            status_key, status = "waiting", _tr("暂时看不清眼睛", "Eyes not in view")
+            status_key, status = "waiting", _tr("暂时看不清眼睛", "Eyes not in clear view")
             body = _tr("看清双眼后会自动继续记录。", "Blink tracking will resume when both eyes are visible.")
-        elif self._paused:
-            status_key, status = "paused", _tr("提醒已暂停", "Alerts paused")
-            body = _tr("眨眼检测与记录继续进行。", "Blink detection and recording continue.")
-        elif state.get("resting"):
+        elif eyes == "resting":
             status_key, status = "detected", _tr("闭眼休息中", "Resting")
-            body = _tr("睁眼后重新计时。", "The timer restarts when you open your eyes.")
+            body = _tr("闭眼时不会提醒眨眼，睁眼后重新计时。", "No blink reminders while your eyes are closed. The timer restarts when you open them.")
         elif level >= 0:
             status_key, status = f"alert_{level}", _tr("记得眨一下眼", "Time for a blink")
             seconds = max(0., float(state.get("no_blink", 0)))

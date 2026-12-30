@@ -63,7 +63,8 @@ Simplified Chinese.
   arrow keys on the chart to inspect individual minutes.
 - The timer pauses when you close your eyes or tracking briefly drops out.
   A confirmed blink, a longer rest or an extended tracking loss starts a new
-  interval. Blink reminders stay quiet while your eyes are closed.
+  interval. Time spent resting with your eyes closed or out of view is
+  excluded from your blink rate. Reopening after a rest adds no blink.
 - In **Stats**, higher bubbles indicate faster blink rates. Larger bubbles
   mean more tracked time. Select a bubble to explore a shorter period.
   Hollow dots mark missing data. The dashed line shows your average for the

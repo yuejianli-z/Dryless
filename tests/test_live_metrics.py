@@ -1,5 +1,7 @@
+from enum import Enum
 import unittest
-from live_metrics import BlinkWindows, frequency
+from blink_motion import BlinkMotion, EyeState
+from live_metrics import BlinkWindows, Minute, ObservedBlinkWindows, frequency
 
 
 class LiveMetricsTests(unittest.TestCase):
@@ -127,6 +129,166 @@ class LiveMetricsTests(unittest.TestCase):
             w.sample(4, True, False)
         with self.assertRaises(ValueError):
             w.sample(float('nan'), True, False)
+
+
+class ObservedBlinkTests(unittest.TestCase):
+    def test_short_closures_preserve_observation_time_and_use_confirmed_events(self):
+        class State(str, Enum):
+            OPEN = 'open'
+            CLOSED = 'closed'
+
+        w = ObservedBlinkWindows(0)
+        for i in range(3601):
+            # Two short closures per second, one passes the detector's gate.
+            state = State.CLOSED if i % 30 in (10, 11, 12) else State.OPEN
+            live = w.sample(i / 60, state, i % 60 == 13)
+        self.assertEqual(live['completed'], [Minute(0, 60, 60.)])
+        self.assertEqual((live['valid_seconds'], live['rate']), (60., 60.))
+        self.assertEqual(len(w.spans), 1)
+
+    def test_reopening_at_or_after_minute_edge_splits_time_but_counts_once(self):
+        for delay in (0., .125):
+            with self.subTest(delay=delay):
+                w = ObservedBlinkWindows(345672.24)
+                edge = w.start + 60
+                w.sample(edge - .5, 'open', False)
+                w.sample(edge - .25, 'closed', False)
+                if delay:
+                    self.assertEqual(w.sample(edge, 'closed', False)['completed'], [])
+                live = w.sample(edge + delay, 'open', True)
+                self.assertEqual(live['completed'], [Minute(0, 0, .5)])
+                self.assertEqual(live['valid_seconds'], .5 + delay)
+                self.assertEqual(w.sample(edge + delay, 'open', True)['blinks'], 1)
+                self.assertEqual(w.sample(edge + 60, 'absent', False)['completed'],
+                                 [Minute(1, 1, delay)])
+
+    def test_rest_including_threshold_on_reopening_discards_whole_closure(self):
+        for outcome in ('resting', 'open', 'closed'):
+            with self.subTest(outcome=outcome):
+                w = ObservedBlinkWindows(0)
+                w.sample(59.375, 'open', False)
+                w.sample(59.5, 'open', False)
+                for i in range(4):
+                    pending = w.sample(59.625 + i / 5, 'closed', False)
+                    self.assertEqual(pending['completed'], [])
+                    self.assertEqual(pending['valid_seconds'], .125)
+                live = w.sample(59.625 + .8, outcome, False)
+                self.assertEqual(live['completed'], [Minute(0, 0, .125)])
+                self.assertEqual(live['valid_seconds'], .125)
+                if outcome != 'open':
+                    w.sample(60.5, 'open', False)
+                self.assertEqual(w.sample(120., 'unknown', False)['completed'],
+                                 [Minute(1, 0, 0.)])
+
+    def test_tracking_loss_during_closure_discards_both_sides_of_minute_edge(self):
+        for missing in ('absent', 'calibrating', 'unknown'):
+            with self.subTest(missing=missing):
+                w = ObservedBlinkWindows(0)
+                w.sample(59.75, 'open', False)
+                self.assertFalse(w.sample(60., 'closed', False)['completed'])
+                self.assertEqual(w.sample(60.125, missing, True)['completed'],
+                                 [Minute(0, 0, 0.)])
+                w.sample(60.25, 'open', False)
+                live = w.sample(60.5, 'open', False)
+                self.assertEqual((live['valid_seconds'], live['blinks']), (.25, 0))
+
+    def test_confirmed_gaze_change_counts_event_without_missing_time(self):
+        w = ObservedBlinkWindows(0)
+        w.sample(59.75, 'open', False)
+        w.sample(59.875, 'unknown', False)
+        live = w.sample(60., 'open', True)
+        self.assertEqual((live['blinks'], live['valid_seconds']), (1, 0.))
+        self.assertEqual(live['completed'], [Minute(0, 0, 0.)])
+        w.sample(60.25, 'open', False)
+        self.assertEqual(w.sample(120., 'absent', False)['completed'], [Minute(1, 1, .25)])
+
+    def test_confirmed_blink_after_uncertain_closing_slope_counts_without_exposure(self):
+        motion = BlinkMotion()
+        w = ObservedBlinkWindows(0)
+        states = []
+        for i, level in enumerate([.30] * 10 + [.125, .05, .30]):
+            now = 58.5 + i * .125
+            blinked = motion.sample(now, (level, level), .4, 0)
+            states.append(motion.state)
+            live = w.sample(now, motion.state, blinked)
+        self.assertEqual(states[-4:], [EyeState.OPEN, EyeState.UNKNOWN, EyeState.CLOSED, EyeState.OPEN])
+        self.assertTrue(blinked)
+        self.assertEqual((live['blinks'], live['valid_seconds']), (1, .25))
+        self.assertEqual(live['completed'], [Minute(0, 0, .25)])
+        self.assertEqual(w.sample(120., 'absent', False)['completed'], [Minute(1, 1, 0.)])
+
+    def test_unknown_does_not_arm_blinks_after_startup_loss_or_rest(self):
+        for prefix in ([], ['open', 'absent'], ['open', 'calibrating'], ['open', 'resting']):
+            for tail in (['unknown'], ['unknown', 'closed']):
+                with self.subTest(prefix=prefix, tail=tail):
+                    w = ObservedBlinkWindows(0)
+                    states = prefix + tail
+                    for i, state in enumerate(states):
+                        w.sample(i / 8, state, False)
+                    live = w.sample(len(states) / 8, 'open', True)
+                    self.assertEqual((live['blinks'], live['valid_seconds']), (0, 0.))
+        w = ObservedBlinkWindows(0)
+        w.sample(0., 'open', False)
+        w.sample(.125, 'unknown', False)
+        for i in range(4):
+            w.sample(.25 + .2 * i, 'closed', False)
+        self.assertEqual(w.sample(1.05, 'open', True)['blinks'], 0)
+
+    def test_capture_stall_and_unanchored_closure_never_bridge_a_gap(self):
+        for state in ('open', 'closed', 'unknown'):
+            with self.subTest(state=state):
+                w = ObservedBlinkWindows(0)
+                w.sample(0, 'closed', False)
+                w.sample(.125, 'open', False)
+                w.sample(.375, 'open', False)
+                w.sample(.5, state, False)
+                live = w.sample(.751, 'open', True)
+                self.assertEqual(live['blinks'], 0)
+                self.assertEqual(live['valid_seconds'], .375 if state == 'open' else .25)
+
+    def test_pending_closure_expires_old_events_and_flushes_empty_minutes_once(self):
+        w = ObservedBlinkWindows(0)
+        w.sample(0, 'open', False)
+        w.sample(.125, 'open', True)
+        w.sample(59.75, 'open', False)
+        self.assertEqual(w.sample(60., 'closed', False)['blinks'], 1)
+        pending = w.sample(60.125, 'closed', False)
+        self.assertEqual((pending['blinks'], pending['valid_seconds']), (0, 0.))
+        self.assertEqual(w.sample(180., 'open', False)['completed'],
+                         [Minute(0, 1, .125), Minute(1, 0, 0.), Minute(2, 0, 0.)])
+        self.assertEqual(w.sample(180.125, 'open', False)['completed'], [])
+
+    def test_finish_releases_only_elapsed_pending_minute_once(self):
+        for offset in (0., .125):
+            with self.subTest(offset=offset):
+                w = ObservedBlinkWindows(345672.24)
+                edge = w.start + 60
+                w.sample(edge - .375, 'open', False)
+                w.sample(edge - .25, 'open', True)
+                w.sample(edge - .125, 'closed', False)
+                self.assertEqual(w.sample(edge + offset, 'closed', False)['completed'], [])
+                self.assertEqual(w.finish(), [Minute(0, 1, .125)])
+                self.assertEqual(w.finish(), [])
+                self.assertEqual(w.buckets, {})
+
+    def test_finish_skips_empty_partial_and_already_completed_minutes(self):
+        w = ObservedBlinkWindows(0)
+        self.assertEqual(w.finish(), [])
+        w.sample(59.75, 'open', False)
+        w.sample(59.875, 'closed', False)
+        self.assertEqual(w.finish(), [])
+        self.assertEqual(w.sample(60., 'open', True)['completed'], [Minute(0, 0, 0.)])
+        self.assertEqual(w.finish(), [])
+
+    def test_monotonic_validation_includes_pending_samples(self):
+        w = ObservedBlinkWindows(0)
+        w.sample(0., 'open', False)
+        w.sample(.125, 'closed', False)
+        for invalid in (.05, float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                w.sample(invalid, 'open', True)
+        live = w.sample(.25, 'open', True)
+        self.assertEqual((live['blinks'], live['valid_seconds']), (1, .25))
 
 
 if __name__ == '__main__':

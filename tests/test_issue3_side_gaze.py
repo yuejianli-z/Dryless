@@ -30,7 +30,7 @@ def trace(hz, dip, *, reverse=False, duration=0, swap=False, frames=0):
             eyes = eyes[::-1]
         now = i / hz
         blinked = motion.sample(now, eyes, .40, duration, min_frames=frames)
-        yield now, blinked, motion.valid, motion.open
+        yield now, blinked, motion.state
 
 
 class SideGazeTests(unittest.TestCase):
@@ -135,13 +135,13 @@ class SideGazeTests(unittest.TestCase):
                     self.assertFalse(m.sample(1. + dt, closed, .4, 0, next_frames))
                 self.assertFalse(m.sample(1.05 + dt, CENTER, .4, 0, next_frames))
 
-    def test_single_frame_keeps_depth_guard_and_sustained_closure_counts_once(self):
+    def test_single_frame_keeps_depth_guard_and_rest_is_excluded(self):
         m = BlinkMotion()
         closed = (.09, .09)
         # A shallow, asymmetric sample must not qualify even at N=1.
         samples = [CENTER] * 12 + [(.11, .15), CENTER] + [closed] * 80 + [CENTER] * 6
         self.assertEqual([i for i, pair in enumerate(samples)
-                          if m.sample(i / 30, pair, .4, 0, 1)], [94])
+                          if m.sample(i / 30, pair, .4, 0, 1)], [])
 
     def test_changed_gaze_during_closure_cannot_suppress_future_blinks(self):
         for threshold in (.4, .6, .8):
@@ -207,11 +207,10 @@ class SideGazeTests(unittest.TestCase):
                                 alerts = []
                                 worker.alertTriggered.connect(alerts.append)
                                 count = 0
-                                for t, blink, valid, opened in trace(hz, dip, reverse=reverse):
+                                for t, blink, state in trace(hz, dip, reverse=reverse):
                                     if blink:
                                         count += 1
-                                    worker._update_reminders(True, blink, t,
-                                                             valid, opened)
+                                    worker._update_reminders(state, blink, t)
                                 self.assertEqual((count, alerts), expected)
 
 

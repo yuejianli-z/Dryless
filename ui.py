@@ -35,8 +35,8 @@ from PyQt6.QtGui import (
 import config
 from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
-from blink_motion import OpenEyeClock
-from live_metrics import BlinkWindows
+from blink_motion import EyeState, OpenEyeClock
+from live_metrics import ObservedBlinkWindows
 import history_store
 from i18n import t
 
@@ -138,6 +138,7 @@ class DetectorWorker(QThread):
         self._reminder_elapsed = 0.0
         self._last_alert_round_seen = -1
         self._microbreak = MicrobreakController()
+        self._micro_sound = False
 
     def setPresentation(self, foreground, preview):
         """Invalidate any in-flight preview on transitions, including fast hide/show."""
@@ -170,18 +171,17 @@ class DetectorWorker(QThread):
             self._preview_pending = False
             return image
 
-    def _update_reminders(self, face, blinked, now, valid=None, eye_open=True):
-        # Keep detection, open-eye reminders and face presence independent.
-        valid = bool(face and (valid is None or valid))
+    def _update_reminders(self, state, blinked, now):
+        # Presence drives microbreaks. Only confirmed open eyes can start audio.
         reset = self._reset_clock.is_set()
         if reset:
             self._reset_clock.clear()
-        micro = self._microbreak.update(face, now, self._paused)
+        micro = self._microbreak.update(state != EyeState.ABSENT, now, self._paused)
         transition = micro['started'] or micro['ended']
         clock = self._open_clock
         was_open = clock.running
         blocked = self._paused or micro['active']
-        clock.sample(now, valid and not blocked, eye_open, blinked and not blocked,
+        clock.sample(now, EyeState.UNKNOWN if blocked else state, blinked and not blocked,
                      reset=reset or transition)
         if clock.restarted:
             self._last_alert_round_seen = -1
@@ -190,10 +190,13 @@ class DetectorWorker(QThread):
         if self._alert:
             # Stop an in-flight cue on the first closed or unreliable sample.
             # Preserve the alert stage across a dropout to avoid replaying it.
-            if transition or (was_open and not clock.running) or (blinked and not blocked):
+            stop_micro = self._micro_sound and state != EyeState.OPEN
+            if transition or stop_micro or (was_open and not clock.running) or (blinked and not blocked):
                 self._alert.stop()
-            if micro['started'] and not (valid and not eye_open):
+                self._micro_sound = False
+            if micro['started'] and state == EyeState.OPEN:
                 self._alert.play_microbreak()
+                self._micro_sound = True
         effective = round(clock.elapsed, 9)
         self._reminder_elapsed = effective
         level = -1
@@ -242,6 +245,7 @@ class DetectorWorker(QThread):
 
     def run(self):
         cap = None
+        windows = None
         try:
             if self._stop_requested.is_set():
                 return
@@ -291,7 +295,7 @@ class DetectorWorker(QThread):
             self._running = not self._stop_requested.is_set() and not self.isInterruptionRequested()
             self._session_start = time.time()
             started = time.monotonic()
-            windows = BlinkWindows(started)
+            windows = ObservedBlinkWindows(started)
             session_id = uuid4().hex
             policy = CapturePolicy()
             last_ui = last_preview = -math.inf
@@ -336,14 +340,13 @@ class DetectorWorker(QThread):
                         frame, now=sample_time, draw=draw)
                 if self._stop_requested.is_set():
                     break
-                face = self._detector.face_detected
+                state = self._detector.eye_state
+                face = state != EyeState.ABSENT
                 if not missing:
                     policy.observed(sample_time, frame, face, visible)
-                valid = self._detector.measurement_valid and face
-                eye_open = self._detector._is_open
-                live = windows.sample(sample_time, valid, blinked)
-                level, micro = self._update_reminders(
-                    face, blinked, sample_time, self._detector.reminder_valid, eye_open)
+                valid = state in (EyeState.OPEN, EyeState.CLOSED, EyeState.RESTING)
+                live = windows.sample(sample_time, state, blinked)
+                level, micro = self._update_reminders(state, blinked, sample_time)
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)
@@ -355,8 +358,7 @@ class DetectorWorker(QThread):
                 if draw:
                     self._publish_frame(frame, generation)
                     last_preview = sample_time
-                event = (face, valid, level, micro["active"], self._paused, self._foreground,
-                         self._open_clock.resting)
+                event = (state, level, micro["active"], self._paused, self._foreground)
                 if (event != last_event or live['completed']
                         or sample_time - last_ui >= (0.10 if self._foreground else 1.0)):
                     last_event = event
@@ -368,8 +370,9 @@ class DetectorWorker(QThread):
                         "face": face,
                         "measurement_valid": valid,
                         "sample_hz": policy.sample_hz,
-                        "calibrating": self._detector.calibrating,
-                        "eye_open": eye_open,
+                        "eye_state": state.value,
+                        "calibrating": state == EyeState.CALIBRATING,
+                        "eye_open": state == EyeState.OPEN,
                         "eye_ratio": float(self._detector._ratio) if valid else None,
                         "rate": live["rate"],
                         "rolling_rate": live["rate"],
@@ -377,7 +380,7 @@ class DetectorWorker(QThread):
                         "rolling_blinks": live["blinks"],
                         "reminder_elapsed": self._reminder_elapsed,
                         "microbreak_presence": micro["presence_seconds"],
-                        "resting": self._open_clock.resting,
+                        "resting": state == EyeState.RESTING,
                         "no_blink": self._reminder_elapsed,
                         "total": int(self._detector.blink_count),
                         "alert_level": level,
@@ -400,8 +403,13 @@ class DetectorWorker(QThread):
             if self._detector:
                 self._detector.release()
                 self._detector = None
-            # Keep callbacks alive until this session's final write completes.
-            history_store.shutdown()
+            try:
+                if windows is not None:
+                    for minute in windows.finish():
+                        stamp = datetime.fromtimestamp(self._session_start + minute.index * 60)
+                        self._save_minute(session_id, minute, stamp)
+            finally:
+                history_store.shutdown()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -857,7 +865,11 @@ class DrylessApp(QMainWindow):
 
         if self._dismissed_until_blink and s["no_blink"] < 1.0 and s.get("measurement_valid", True):
             self._dismissed_until_blink = False
-        effective_level = -1 if (self._dismissed_until_blink or self._paused or s.get("microbreak_active") or not s["face"] or not s.get("eye_open", True) or not s.get("measurement_valid", True) or s.get("eye_ratio") is None) else level
+        can_alert = (s.get("eye_state") == EyeState.OPEN if "eye_state" in s else
+                     s["face"] and s.get("eye_open", True) and s.get("measurement_valid", True)
+                     and s.get("eye_ratio") is not None)
+        effective_level = -1 if (self._dismissed_until_blink or self._paused
+                                 or s.get("microbreak_active") or not can_alert) else level
         self.alert_strip.setState(effective_level, s["no_blink"])
 
         # 让 monitor 使用"显示用"级别
