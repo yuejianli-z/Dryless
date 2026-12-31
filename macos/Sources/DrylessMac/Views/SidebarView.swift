@@ -1,10 +1,17 @@
-import Foundation
+import AppKit
 import SwiftUI
 
 struct SidebarView: View {
     @EnvironmentObject private var controller: AppController
+    @Environment(\.openURL) private var openURL
+    @Environment(\.controlActiveState) private var controlState
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage("dryless.didShowStarInvitation") private var didShowInvitation = false
     var selection: Binding<AppSection?>
+    var eligibleReport: UUID?
     @State private var isStarHovering = false
+    @State private var showsInvitation = false
 
     private let repositoryURL = URL(string: "https://github.com/yuejianli-z/Dryless")!
 
@@ -38,6 +45,12 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(colorScheme == .dark ? .hidden : .automatic)
+            .overlay(alignment: .bottom) {
+                if showsInvitation, activeReport != nil {
+                    invitation.padding(12)
+                }
+            }
 
             Divider()
 
@@ -60,32 +73,89 @@ struct SidebarView: View {
                     }
                 }
 
-                Link(destination: repositoryURL) {
+                Button {
+                    if controller.readmeDemo == nil { didShowInvitation = true }
+                    showsInvitation = false
+                    openURL(repositoryURL)
+                } label: {
                     HStack(spacing: 9) {
-                        GitHubMarkImage(size: 17, tint: .primary)
+                        GitHubMarkImage(size: 17, tint: BrandPalette.accent)
                         Text("Star on GitHub")
                             .font(.caption.weight(.semibold))
                         Spacer()
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(BrandPalette.accent)
                     }
                     .padding(.horizontal, 12)
                     .frame(maxWidth: .infinity)
                     .frame(height: 38)
                     .background(
-                        BrandPalette.sage.opacity(isStarHovering ? 0.25 : 0.16),
+                        BrandPalette.accent.opacity(isStarHovering ? 0.23 : 0.14),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous)
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(.isLink)
+                .accessibilityLabel(controller.language == .zh ? "在 GitHub 上为 Dryless 加星" : "Star Dryless on GitHub")
                 .onHover { isStarHovering = $0 }
-                .help(controller.language == .zh ? "在 GitHub 上为 Dryless 加星" : "Star Dryless on GitHub")
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background(BrandPalette.sidebar)
+        .task(id: activeReport) { @MainActor in
+            showsInvitation = false
+            guard activeReport != nil, !didShowInvitation else { return }
+            do {
+                try await Task.sleep(for: .seconds(4))
+                try Task.checkCancellation()
+                guard !didShowInvitation, activeReport != nil, NSApp.isActive,
+                      let window = NSApp.keyWindow, window.isVisible,
+                      window.occlusionState.contains(.visible),
+                      window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+                showsInvitation = true
+                didShowInvitation = true
+                try await Task.sleep(for: .seconds(10))
+                showsInvitation = false
+            } catch {
+                showsInvitation = false
+            }
+        }
+        .onDisappear { showsInvitation = false }
+    }
+
+    private var activeReport: UUID? {
+        guard (!didShowInvitation || showsInvitation),
+              selection.wrappedValue == .stats, let eligibleReport,
+              scenePhase == .active, controlState == .key,
+              controller.readmeDemo == nil, case .monitoring = controller.primaryState,
+              !controller.isPreviewingSound, controller.audioError == nil,
+              controller.historyError == nil, controller.settingsStore.loadError == nil else { return nil }
+        return eligibleReport
+    }
+
+    private var invitation: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "star.fill")
+                .foregroundStyle(BrandPalette.accent)
+                .accessibilityHidden(true)
+            Text(L10n.text("star_prompt", controller.language))
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { showsInvitation = false } label: {
+                Image(systemName: "xmark")
+                    .font(.caption)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("dismiss", controller.language))
+        }
+        .padding(10)
+        .panelSurface(inset: true)
     }
 
     private var brandHeader: some View {

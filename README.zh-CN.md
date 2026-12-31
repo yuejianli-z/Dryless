@@ -1,4 +1,4 @@
-# Dryless
+# Dryless v0.3.0
 
 [English](README.md) · 简体中文
 
@@ -10,8 +10,10 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 
 ## 下载与运行
 
-- **Windows 10 或 11（x64）**　前往 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest)，选择 `.msi` 安装包，或直接运行免安装的 `.exe`。覆盖安装前先从系统托盘退出 Dryless。卸载时会保留个人设置和历史记录。
-- **macOS 14 或更高版本（Apple 芯片）**　在 Mac 上下载或克隆本仓库，在访达中打开 [`macos/release/Dryless.app`](macos/release/Dryless.app)。请保留完整的应用包。仓库内的 Mac 应用版本为 0.2.0。
+Windows 和 macOS 的 **v0.3.0** 目前可[从源码构建](#从源码构建)。最新发布的版本仍为 **v0.2.0**。
+
+- **Windows 10 或 11（x64）**　从 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest) 下载 `Dryless-0.2.0-windows.exe`。如果 Dryless 正在运行，先从系统托盘退出，再运行下载的文件。
+- **macOS 14 或更高版本（Apple 芯片）**　在 Mac 上下载或克隆本仓库，在访达中打开 [`macos/release/Dryless.app`](macos/release/Dryless.app)。请保留完整的应用包。仓库内的应用版本为 **v0.2.0**。
 
 ## 开始使用
 
@@ -93,7 +95,7 @@ python -m venv .venv
 
 ### macOS
 
-[Mac 应用](macos/) 使用 SwiftUI、AVFoundation 和 Vision。需要 macOS 14 或更高版本和兼容的 Apple Swift 工具链。在仓库根目录执行以下命令。
+[Mac 应用](macos/README.md) 使用 SwiftUI、AVFoundation 和 MediaPipe，面部跟踪不可用时可回退到 Vision。请使用配备 Apple 芯片、运行 macOS 14 或更高版本的 Mac，安装兼容的 Apple Swift 工具链后，在仓库根目录执行以下命令。
 
 ```bash
 cd macos
@@ -102,7 +104,7 @@ swift run DrylessCoreChecks
 ./script/build_and_run.sh
 ```
 
-开发版应用位于 `macos/dist/Dryless.app`。仓库所附版本的构建方式见 [Mac 打包说明](docs/release/macos-2026-09-15.md)。
+开发版应用位于 `macos/dist/Dryless.app`。如需在独立目录打包 v0.3.0，请参阅 [macOS 构建与打包说明](macos/README.md#build-and-test)。
 
 ## 文档图片授权
 

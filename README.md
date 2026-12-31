@@ -1,4 +1,4 @@
-# Dryless
+# Dryless v0.3.0
 
 English · [简体中文](README.zh-CN.md)
 
@@ -15,13 +15,15 @@ minute-by-minute blink data stay on your computer. No account is required.
 
 ## Download and run
 
-- **Windows 10 or 11 (x64)** — Open [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest)
-  and choose the Windows `.msi` installer or run the standalone `.exe` directly.
-  Quit Dryless from the tray before installing an update. Uninstalling the
-  MSI leaves your settings and history in place.
+**v0.3.0** is available as [source code](#build-from-source) for Windows and
+macOS. The latest published version is **v0.2.0**.
+
+- **Windows 10 or 11 (x64)** — Download `Dryless-0.2.0-windows.exe` from
+  [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest).
+  Quit any running copy of Dryless from the system tray, then run the downloaded file.
 - **macOS 14 or later (Apple silicon)** — Download or clone this repository on
   your Mac, then open [`macos/release/Dryless.app`](macos/release/Dryless.app)
-  in Finder. Keep the app bundle intact. The included Mac app is version 0.2.0.
+  in Finder. Keep the app bundle intact. This copy is **v0.2.0**.
 
 ## Get started
 
@@ -133,9 +135,9 @@ The [installer builder](tools/installer/INSTALLER.md) writes the MSI to `qa-outp
 
 ### macOS
 
-The [Mac app](macos/) uses SwiftUI, AVFoundation, and Vision. With macOS 14
-or later and a compatible Apple Swift toolchain, run these commands from the
-repository root.
+The [Mac app](macos/README.md) uses SwiftUI, AVFoundation, and MediaPipe,
+with Vision as a fallback. On an Apple silicon Mac running macOS 14 or later
+with a compatible Swift toolchain, run these commands from the repository root.
 
 ```bash
 cd macos
@@ -145,7 +147,8 @@ swift run DrylessCoreChecks
 ```
 
 The development app is staged at `macos/dist/Dryless.app`. See the
-[Mac packaging notes](docs/release/macos-2026-09-15.md) for the bundled build.
+[macOS build and packaging instructions](macos/README.md#build-and-test)
+to package v0.3.0 in a separate directory.
 
 ## Documentation artwork credit
 

@@ -29,6 +29,7 @@ mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp "$BUILD_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
 cp -R "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
+bash "$ROOT_DIR/script/embed_mediapipe.sh" "$APP_CONTENTS"
 
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"

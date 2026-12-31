@@ -15,11 +15,7 @@ struct AppCard<Content: View>: View {
             alignment: .topLeading
         )
         .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(.quaternary)
-        }
+        .panelSurface()
     }
 }
 

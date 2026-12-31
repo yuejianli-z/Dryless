@@ -9,6 +9,17 @@ struct ReadmeDemoFixture {
     let settingsStore: SettingsStore
     let historyStore: HistoryStore
 
+    // Fixed demo values only. No capture or inference runs in documentation mode.
+    var diagnosticSample: FrameObservation {
+        let eyes = EyeMeasurement(faceDetected: true, leftOpenness: 0.29, rightOpenness: 0.27,
+                                  scores: EyeScores(left: 0.98, right: 0.97))
+        var result = BlinkDetectionResult.missing(totalBlinks: snapshot.totalBlinks)
+        result.faceDetected = true
+        result.state = .open
+        return FrameObservation(eyes: eyes, result: result, landmarks: .readmeDemo, quality: .ok,
+                                sampleHz: 15, meshHz: 7.5, reused: false)
+    }
+
     static func fromArguments() -> ReadmeDemoFixture? {
         let arguments = ProcessInfo.processInfo.arguments
         guard arguments.contains("--readme-demo") else { return nil }
@@ -19,7 +30,7 @@ struct ReadmeDemoFixture {
         let image = imagePath.flatMap(NSImage.init(contentsOfFile:))
 
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dryless-readme-demo-(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("dryless-readme-demo-\(UUID().uuidString)", isDirectory: true)
         let settingsStore = SettingsStore(fileURL: root.appendingPathComponent("config.json"))
         settingsStore.replace(
             AppSettings(
@@ -58,7 +69,7 @@ struct ReadmeDemoFixture {
                 sessionDuration: 1_938,
                 recentMinutes: recent,
                 microbreakActive: false,
-                microbreakPresenceSeconds: 1_938,
+                microbreakPresenceSeconds: 708,
                 microbreakRemainingSeconds: 0,
                 sessionEnded: false
             ),
@@ -87,14 +98,16 @@ struct ReadmeDemoFixture {
         let today = calendar.startOfDay(for: Date())
         for dayOffset in -29 ... -1 {
             guard let day = calendar.date(byAdding: .day, value: dayOffset, to: today) else { continue }
-            for sample in 0 ..< 8 {
+            for sample in 0 ..< (5 + abs(dayOffset * 7) % 17) {
                 let minute = calendar.date(byAdding: .minute, value: 9 * 60 + sample * 47, to: day) ?? day
-                let rate = 15 + ((abs(dayOffset) + sample * 3) % 7)
+                let rate = 10 + (abs(dayOffset * 5) % 11) + sample % 5
+                let missing = sample == 1 && dayOffset.isMultiple(of: 4)
+                let tracked = missing ? 12.0 : (sample.isMultiple(of: 3) ? 45.0 : 60.0)
                 try? store.appendMinute(
                     MinuteBlinkRecord(
                         bucketStart: minute,
-                        blinks: rate,
-                        validSeconds: 60,
+                        blinks: missing ? nil : Int((Double(rate)*tracked/60).rounded()),
+                        validSeconds: tracked,
                         sessionID: "readme-demo-history"
                     )
                 )

@@ -4,11 +4,22 @@ set -euo pipefail
 APP_NAME="DrylessMac"
 DISPLAY_NAME="Dryless"
 BUNDLE_ID="com.yuejianli.dryless.mac"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.3.0}"
+BUILD_VERSION="$VERSION"
 MIN_SYSTEM_VERSION="14.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE_DIR="$ROOT_DIR/release"
+if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
+  DISPLAY_NAME="Dryless Preview"
+  BUNDLE_ID="$BUNDLE_ID.preview"
+  BUILD_VERSION="300.9"
+  if [[ -z "${DRYLESS_OUTPUT_DIR:-}" ]]; then
+    mkdir -p "$ROOT_DIR/dist"
+    RELEASE_DIR="$(mktemp -d "$ROOT_DIR/dist/preview.XXXXXX")"
+  fi
+fi
+RELEASE_DIR="${DRYLESS_OUTPUT_DIR:-$RELEASE_DIR}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dryless-release.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 APP_BUNDLE="$WORK_DIR/$DISPLAY_NAME.app"
@@ -19,18 +30,22 @@ OUTPUT_APP="$RELEASE_DIR/$DISPLAY_NAME.app"
 
 cd "$ROOT_DIR"
 
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
-rm -rf .build "$OUTPUT_APP"
 mkdir -p "$RELEASE_DIR"
-
-swift build -c release --product "$APP_NAME"
-BUILD_DIR="$(swift build -c release --show-bin-path)"
+if [[ -e "$OUTPUT_APP" ]]; then
+  echo "Output already exists. Move it aside before packaging." >&2
+  exit 1
+fi
+BUILD_ROOT="${DRYLESS_BUILD_DIR:-$WORK_DIR/build}"
+swift build --scratch-path "$BUILD_ROOT" -c release --product "$APP_NAME"
+BUILD_DIR="$(swift build --scratch-path "$BUILD_ROOT" -c release --show-bin-path)"
 BUILD_BINARY="$BUILD_DIR/$APP_NAME"
 RESOURCE_BUNDLE="$BUILD_DIR/DrylessMac_DrylessMac.bundle"
 
 test -x "$BUILD_BINARY"
 test -d "$RESOURCE_BUNDLE"
 
+cp -X "$BUILD_BINARY" "$WORK_DIR/stripped"
+BUILD_BINARY="$WORK_DIR/stripped"
 strip -S "$BUILD_BINARY"
 if strings -a "$BUILD_BINARY" | LC_ALL=C grep -E '/Users/|/home/|/var/folders/|/private/var/folders/' >/dev/null; then
   echo "Refusing to package a binary containing a private build path." >&2
@@ -40,9 +55,13 @@ fi
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp -X "$BUILD_BINARY" "$APP_MACOS/$APP_NAME"
 cp -RX "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
+# Keep repository-wide notices separate from the macOS dependency list.
+mkdir -p "$APP_RESOURCES/ProjectNotices"
+cp -X "$ROOT_DIR/../LICENSE" "$ROOT_DIR/../THIRD_PARTY_NOTICES.md" "$APP_RESOURCES/ProjectNotices/"
+bash "$ROOT_DIR/script/embed_mediapipe.sh" "$APP_CONTENTS"
 
 ICON_SOURCE="$ROOT_DIR/Sources/DrylessMac/Resources/Icons/desktop-eye-sage.ico"
-ICONSET_DIR="$RELEASE_DIR/Dryless.iconset"
+ICONSET_DIR="$WORK_DIR/Dryless.iconset"
 mkdir -p "$ICONSET_DIR"
 sips -s format png -z 16 16 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
 sips -s format png -z 32 32 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null
@@ -75,7 +94,7 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>$VERSION</string>
   <key>CFBundleVersion</key>
-  <string>$VERSION</string>
+  <string>$BUILD_VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>NSPrincipalClass</key>
@@ -96,7 +115,7 @@ plutil -lint "$APP_CONTENTS/Info.plist"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-ditto --norsrc "$APP_BUNDLE" "$OUTPUT_APP"
+ditto --norsrc --noextattr "$APP_BUNDLE" "$OUTPUT_APP"
 xattr -cr "$OUTPUT_APP"
 codesign --verify --deep --strict "$OUTPUT_APP"
 printf 'Created %s\n' "$OUTPUT_APP"

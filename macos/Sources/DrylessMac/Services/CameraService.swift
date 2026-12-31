@@ -11,6 +11,7 @@ enum CameraFailure: Error, Equatable {
     case inputUnavailable
     case outputUnavailable
     case startTimedOut
+    case disconnected
     case system(String)
     case unsupportedResolution(Int, Int)
     case resolutionMismatch(Int, Int, Int, Int)
@@ -21,6 +22,8 @@ enum CameraFailure: Error, Equatable {
         case (.unsupportedResolution(let w, let h), .en): return "The camera does not support \(w) × \(h). Choose another resolution."
         case (.resolutionMismatch(let w, let h, let aw, let ah), .zh): return "请求 \(w) × \(h)，摄像头实际输出 \(aw) × \(ah)。采集已停止。"
         case (.resolutionMismatch(let w, let h, let aw, let ah), .en): return "Requested \(w) × \(h), but received \(aw) × \(ah). Capture stopped."
+        case (.disconnected, .zh): return "摄像头信号中断。请检查连接后重试。"
+        case (.disconnected, .en): return "The camera stopped sending frames. Check the connection and retry."
         case (.unknownAuthorization, .zh): return "无法确认摄像头权限状态。"
         case (.inputUnavailable, .zh): return "无法连接所选摄像头。"
         case (.outputUnavailable, .zh): return "无法读取摄像头画面。"
@@ -72,37 +75,81 @@ enum CameraState: Equatable {
     }
 }
 
+// The video image and its landmarks are one visual update. Only the preview
+// observes the video feed, so camera frames do not refresh Stats or Settings.
+final class CameraPreviewFeed: ObservableObject {
+    struct Frame {
+        let image: NSImage
+        let landmarks: EyeLandmarks?
+    }
+    @Published private(set) var frame: Frame? = nil
+
+    func replace(_ image: NSImage?, landmarks: EyeLandmarks?) {
+        if frame == nil && image == nil { return }
+        frame = image.map { Frame(image: $0, landmarks: landmarks) }
+    }
+}
+
 final class CameraService: NSObject, ObservableObject {
     private static let startTimeout: TimeInterval = 8
     private let captureLogger = Logger(subsystem: "com.yuejianli.dryless.mac", category: "CaptureResolution")
 
     @Published private(set) var state: CameraState = .off
-    @Published private(set) var previewImage: NSImage?
+    let preview = CameraPreviewFeed()
     @Published private(set) var actualResolution: CGSize?
-    @Published private(set) var eyeLandmarks: EyeLandmarks?
 
-    var onMeasurement: ((EyeMeasurement) -> Void)?
+    var onMeasurement: ((FrameObservation, TimeInterval) -> Void)?
 
     private let sessionQueue = DispatchQueue(label: "dryless.camera.session")
     private let videoQueue = DispatchQueue(label: "dryless.camera.video")
-    private let context = CIContext()
-    private let visionDetector = VisionBlinkDetector()
+    // Only the serial videoQueue creates and uses this context.
+    private lazy var context = CIContext()
+    private let previewSlot = DispatchSemaphore(value: 1)
+    private var pipeline: (token: Int, analyzer: FrameAnalyzer)?
+    var monitorVisible: Bool { stateLock.withLock { previewOnScreen } }
+
+    private func analyzer(_ token: Int) -> FrameAnalyzer {
+        if let pipeline, pipeline.token == token { return pipeline.analyzer }
+        let next = FrameAnalyzer()
+        pipeline = (token,next)
+        return next
+    }
     private let stateLock = NSLock()
 
     private var session: AVCaptureSession?
+    private var failureObservers: [NSObjectProtocol] = []
     private var lockedDevice: AVCaptureDevice?
     private var generation = 0
     private var acceptingFramesForGeneration: Int?
     private var resolutionPublishedForGeneration: Int?
+    private var startingGeneration: Int?
     private var frameCounter = 0
     private var settings = AppSettings.default
+    private weak var activeOutput: AVCaptureOutput?
+    private var lastPreview: TimeInterval = 0
+    private var previewWindows: Set<UUID> = []
+    private var previewOnScreen: Bool { !previewWindows.isEmpty }
+
+    @MainActor
+    func setPreviewOnScreen(_ visible: Bool, window: UUID) {
+        let hidden = stateLock.withLock {
+            if visible { previewWindows.insert(window) }
+            else { previewWindows.remove(window) }
+            return !previewOnScreen
+        }
+        if hidden { preview.replace(nil, landmarks: nil) }
+    }
+
+    func disconnected() {
+        if let token = frameGeneration() { stop(finalState: .failed(.disconnected), matching: token) }
+    }
+
 
     func start(settings: AppSettings) {
         let token = beginGeneration(settings: settings)
         publish(state: .starting, for: token)
         publishFrame(image: nil, landmarks: nil, for: token)
         publishResolution(nil, for: token)
-        scheduleStartTimeout(for: token)
 
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
@@ -126,9 +173,8 @@ final class CameraService: NSObject, ObservableObject {
     func startReadmeDemo(settings: AppSettings, image: NSImage?) {
         _ = beginGeneration(settings: settings)
         state = .running
-        previewImage = image
         actualResolution = CGSize(width: 1920, height: 1080)
-        eyeLandmarks = image == nil ? nil : .readmeDemo
+        preview.replace(image, landmarks: image == nil ? nil : .readmeDemo)
     }
 
     func restart(settings: AppSettings) {
@@ -140,6 +186,7 @@ final class CameraService: NSObject, ObservableObject {
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.clearFailureObservers()
             let oldSession = self.session
             self.session = nil
             if oldSession?.isRunning == true {
@@ -152,8 +199,13 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     func updateSettings(_ settings: AppSettings) {
-        stateLock.withLock {
+        let clearToken: Int? = stateLock.withLock {
+            let hide = self.settings.previewVisible && !settings.previewVisible
             self.settings = settings
+            return hide ? generation : nil
+        }
+        if let token = clearToken {
+            publishFrame(image: nil, landmarks: nil, for: token)
         }
     }
 
@@ -165,22 +217,30 @@ final class CameraService: NSObject, ObservableObject {
         stop(finalState: .suspended)
     }
 
-    private func stop(finalState: CameraState) {
-        let token = stateLock.withLock { () -> Int in
+    private func stop(finalState: CameraState, onlyStarting: Int? = nil, matching: Int? = nil) {
+        let next = stateLock.withLock { () -> Int? in
+            if let onlyStarting, generation != onlyStarting || startingGeneration != onlyStarting { return nil }
+            if let matching, generation != matching { return nil }
+            startingGeneration = nil
             generation += 1
             acceptingFramesForGeneration = nil
             resolutionPublishedForGeneration = nil
             return generation
         }
+        guard let token = next else { return }
+        videoQueue.async { [weak self] in
+            if let self, self.isCurrent(token) { self.pipeline = nil }
+        }
         DispatchQueue.main.async { [weak self] in
+            guard self?.isCurrent(token) == true else { return }
             self?.state = .stopping
-            self?.previewImage = nil
+            self?.preview.replace(nil, landmarks: nil)
             self?.actualResolution = nil
-            self?.eyeLandmarks = nil
         }
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.clearFailureObservers()
             let oldSession = self.session
             self.session = nil
             if oldSession?.isRunning == true {
@@ -203,6 +263,8 @@ final class CameraService: NSObject, ObservableObject {
     }
 
     private func configureAndStart(generation token: Int) {
+        // A person deciding the permission prompt should not consume the start timeout.
+        scheduleStartTimeout(for: token)
         sessionQueue.async { [weak self] in
             self?.configureAndStartOnSessionQueue(generation: token)
         }
@@ -245,20 +307,31 @@ final class CameraService: NSObject, ObservableObject {
             try configureFormat(for: device, width: requested.cameraWidth, height: requested.cameraHeight)
             captureSession.commitConfiguration()
 
-            guard isCurrent(token) else { return }
+            guard isCurrent(token) else {
+                releaseDeviceConfigurationLock()
+                return
+            }
             session = captureSession
+            observeFailures(captureSession, device: device, token: token)
             captureSession.startRunning()
+            if !captureSession.isRunning {
+                stop(finalState: .failed(.inputUnavailable), matching: token)
+                return
+            }
 
             guard isCurrent(token) else {
+                clearFailureObservers()
                 captureSession.stopRunning()
                 session = nil
                 releaseDeviceConfigurationLock()
                 return
             }
             stateLock.withLock {
-                acceptingFramesForGeneration = token
+                if generation == token {
+                    activeOutput = output
+                    acceptingFramesForGeneration = token
+                }
             }
-            publish(state: .running, for: token)
         } catch {
             captureSession.commitConfiguration()
             releaseDeviceConfigurationLock()
@@ -266,18 +339,35 @@ final class CameraService: NSObject, ObservableObject {
         }
     }
 
+    private func clearFailureObservers() {
+        failureObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        failureObservers.removeAll()
+    }
+
+    // Observe only the active device/session. A stale notification after a
+    // resolution change must never stop its replacement.
+    private func observeFailures(_ capture: AVCaptureSession, device: AVCaptureDevice, token: Int) {
+        clearFailureObservers()
+        let center = NotificationCenter.default
+        let failure: @Sendable (Notification) -> Void = { [weak self] _ in
+            let denied = AVCaptureDevice.authorizationStatus(for: .video) != .authorized
+            self?.stop(finalState: denied ? .denied : .failed(.disconnected), matching: token)
+        }
+        failureObservers = [
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: capture, queue: nil, using: failure),
+            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil, using: failure)
+        ]
+    }
+
     private func scheduleStartTimeout(for token: Int) {
+        stateLock.withLock {
+            if generation == token { startingGeneration = token }
+        }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.startTimeout) { [weak self] in
             guard let self else { return }
-            let failureToken = self.stateLock.withLock { () -> Int? in
-                guard self.generation == token, self.acceptingFramesForGeneration == nil else { return nil }
-                self.generation += 1
-                self.acceptingFramesForGeneration = nil
-                self.resolutionPublishedForGeneration = nil
-                return self.generation
-            }
-            guard let failureToken else { return }
-            self.publish(state: .failed(.startTimedOut), for: failureToken)
+            // Only a valid first frame completes startup. An explicit error
+            // (permission, format, absent device) must keep its own explanation.
+            self.stop(finalState: .failed(.startTimedOut), onlyStarting: token)
         }
     }
 
@@ -329,24 +419,21 @@ final class CameraService: NSObject, ObservableObject {
 
     private func publish(state: CameraState, for token: Int) {
         guard isCurrent(token) else { return }
+        if state != .starting {
+            stateLock.withLock {
+                if startingGeneration == token { startingGeneration = nil }
+            }
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isCurrent(token) else { return }
             self.state = state
         }
     }
 
-    private func publishPreview(_ image: NSImage?, for token: Int) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.isCurrent(token) else { return }
-            self.previewImage = image
-        }
-    }
-
     private func publishFrame(image: NSImage?, landmarks: EyeLandmarks?, for token: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.isCurrent(token) else { return }
-            self.previewImage = image
-            self.eyeLandmarks = landmarks
+            self.preview.replace(image, landmarks: landmarks)
         }
     }
 
@@ -360,19 +447,39 @@ final class CameraService: NSObject, ObservableObject {
 }
 
 extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
+    private func deliver(_ measurement: FrameObservation, at uptime: TimeInterval, token: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.frameGeneration() == token else { return }
+            self.onMeasurement?(measurement, uptime)
+        }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        guard let token = frameGeneration(), stateLock.withLock({ activeOutput === output }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        deliver(analyzer(token).missing(at: now), at: now, token: token)
+    }
+
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard let token = frameGeneration(), isCurrent(token) else { return }
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let frameUptime = ProcessInfo.processInfo.systemUptime
+        guard let token = frameGeneration(), stateLock.withLock({ activeOutput === output }) else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+            deliver(analyzer(token).missing(at: frameUptime), at: frameUptime, token: token)
+            return
+        }
 
         let localSettings = settingsSnapshot()
         let count = stateLock.withLock { () -> Int in
+            guard generation == token, acceptingFramesForGeneration == token else { return 0 }
             frameCounter += 1
             return frameCounter
         }
+        guard count != 0 else { return }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         if count == 1 || count % 60 == 0 {
@@ -380,19 +487,25 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         guard width == localSettings.cameraWidth, height == localSettings.cameraHeight else {
             captureLogger.error("Resolution mismatch: requested=\(localSettings.cameraWidth)x\(localSettings.cameraHeight) actual=\(width)x\(height)")
-            stop(finalState: .failed(.resolutionMismatch(localSettings.cameraWidth, localSettings.cameraHeight, width, height)))
+            stop(finalState: .failed(.resolutionMismatch(localSettings.cameraWidth, localSettings.cameraHeight, width, height)), matching: token)
             return
         }
 
-        let measurement = visionDetector.measure(pixelBuffer: pixelBuffer)
+        if count == 1 { publish(state: .running, for: token) }
+        guard let measurement = analyzer(token).process(pixelBuffer, at: frameUptime, settings: localSettings,
+                                                        visible: monitorVisible && localSettings.previewVisible)
+        else { return }
         guard frameGeneration() == token, isCurrent(token) else { return }
+        deliver(measurement, at: frameUptime, token: token)
+        let draw = localSettings.previewVisible && stateLock.withLock { previewOnScreen } &&
+            (count == 1 || frameUptime - lastPreview >= 0.06)
+        if draw { lastPreview = frameUptime }
         publishPreview(
             pixelBuffer: pixelBuffer,
             landmarks: measurement.landmarks,
             generation: token,
-            visible: localSettings.previewVisible
+            visible: draw
         )
-        onMeasurement?(measurement.eyeMeasurement)
         let shouldPublishResolution = stateLock.withLock { () -> Bool in
             guard acceptingFramesForGeneration == token, resolutionPublishedForGeneration != token else { return false }
             resolutionPublishedForGeneration = token
@@ -412,14 +525,20 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         generation token: Int,
         visible: Bool
     ) {
-        guard visible else {
-            publishFrame(image: nil, landmarks: nil, for: token)
+        // Skip only display work if the main thread has not consumed the last frame.
+        // The detection result was already delivered above, even with preview hidden.
+        guard visible, previewSlot.wait(timeout: .now()) == .success else { return }
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
+            previewSlot.signal()
             return
         }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
-        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        publishFrame(image: image, landmarks: landmarks, for: token)
+        DispatchQueue.main.async { [weak self, slot = previewSlot] in
+            defer { slot.signal() }
+            guard let self, self.isCurrent(token), self.settingsSnapshot().previewVisible, self.stateLock.withLock({ self.previewOnScreen }) else { return }
+            let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            self.preview.replace(image, landmarks: landmarks)
+        }
     }
 }
 

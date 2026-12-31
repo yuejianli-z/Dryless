@@ -1,12 +1,45 @@
 import Foundation
 
+public enum EyeState: Equatable {
+    case absent, calibrating, unknown, open, closed, opening, resting
+
+    public var observed: Bool { self == .open || self == .closed || self == .opening }
+}
+
+public enum Presence: Equatable {
+    case checking, face, person, away
+
+    public var present: Bool { self == .face || self == .person }
+}
+
+public struct EyeScores: Equatable {
+    public let left: Double
+    public let right: Double
+    public init(left: Double, right: Double) {
+        self.left = left
+        self.right = right
+    }
+    public var lower: Double { min(left, right) }
+    public var upper: Double { max(left, right) }
+    public var valid: Bool { (0...1).contains(left) && (0...1).contains(right) }
+}
+
 public struct EyeMeasurement: Equatable {
     public var faceDetected: Bool
+    public var eyesTracked: Bool
+    public var sideView: Bool
+    public var presence: Presence
+    public var scores: EyeScores?
     public var leftOpenness: Double
     public var rightOpenness: Double
 
-    public init(faceDetected: Bool, leftOpenness: Double, rightOpenness: Double) {
+    public init(faceDetected: Bool, leftOpenness: Double, rightOpenness: Double, eyesTracked: Bool = true,
+                sideView: Bool = false, presence: Presence = .checking, scores: EyeScores? = nil) {
+        self.scores = scores
         self.faceDetected = faceDetected
+        self.eyesTracked = faceDetected && eyesTracked
+        self.sideView = sideView
+        self.presence = faceDetected ? .face : presence
         self.leftOpenness = leftOpenness
         self.rightOpenness = rightOpenness
     }
@@ -18,35 +51,16 @@ public struct EyeMeasurement: Equatable {
 
 public struct BlinkDetectionResult: Equatable {
     public var faceDetected: Bool
-    public var measurementValid: Bool
-    public var eyeOpen: Bool
+    public var state: EyeState
+    public var measurementValid: Bool { state.observed }
+    public var eyeOpen: Bool { state == .open }
     public var blinked: Bool
     public var totalBlinks: Int
-    public var noBlinkSeconds: TimeInterval
-    public var currentOpenness: Double
     public var baseline: Double?
     public var ratio: Double?
 
-    public init(
-        faceDetected: Bool,
-        measurementValid: Bool,
-        eyeOpen: Bool,
-        blinked: Bool,
-        totalBlinks: Int,
-        noBlinkSeconds: TimeInterval,
-        currentOpenness: Double,
-        baseline: Double?,
-        ratio: Double?
-    ) {
-        self.faceDetected = faceDetected
-        self.measurementValid = measurementValid
-        self.eyeOpen = eyeOpen
-        self.blinked = blinked
-        self.totalBlinks = totalBlinks
-        self.noBlinkSeconds = noBlinkSeconds
-        self.currentOpenness = currentOpenness
-        self.baseline = baseline
-        self.ratio = ratio
+    public static func missing(totalBlinks: Int) -> Self {
+        Self(faceDetected: false, state: .absent, blinked: false, totalBlinks: totalBlinks, baseline: nil, ratio: nil)
     }
 }
 
@@ -164,6 +178,7 @@ public enum HistoryGrain: String, CaseIterable, Equatable, Identifiable {
 }
 
 public struct HistoryPeriod: Equatable, Identifiable {
+    public var durationMinutes: Double = 0
     public var start: Date
     public var end: Date
     public var naturalStart: Date
@@ -197,10 +212,12 @@ public struct HistoryPeriod: Equatable, Identifiable {
 }
 
 public struct HistorySummary: Equatable {
+    public var durationMinutes: Double = 0
     public var totalBlinks: Int
     public var recordedMinutes: Int
     public var recordedDays: Int
     public var averageRate: Double?
+    public var validSeconds: Double = 0
 
     public static let empty = HistorySummary(totalBlinks: 0, recordedMinutes: 0, recordedDays: 0, averageRate: nil)
 }

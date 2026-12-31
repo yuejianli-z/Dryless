@@ -21,7 +21,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case (.monitor, .en): return "Monitor"
         case (.stats, .en): return "Stats"
         case (.settings, .en): return "Settings"
-        case (.monitor, .zh): return "监控"
+        case (.monitor, .zh): return "监测"
         case (.stats, .zh): return "统计"
         case (.settings, .zh): return "设置"
         }

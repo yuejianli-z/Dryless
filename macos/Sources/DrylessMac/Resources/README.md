@@ -4,9 +4,16 @@ The macOS app uses the same approved Dryless eye assets and alert sounds as the 
 
 The GitHub mark is the official Primer Octicon `mark-github-16.svg`, downloaded from `github/primer` at `https://raw.githubusercontent.com/primer/octicons/main/icons/mark-github-16.svg`. It is covered by the bundled `Licenses/github-octicons-LICENSE.md`.
 
+Model sources and runtime notices are in `Licenses/Models.md` and the adjacent licenses.
+The packaging script verifies the original arm64 runtime before signing and checks all three model digests.
+The app also checks the models before using them.
+
 ## SHA-256
 
 ```text
+64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  Models/face_landmarker.task
+4daa100034482525a26c9afb9297c16580a531189e66e3d2b2ac7d32becfd593  Models/open-closed-eye.onnx
+490e9ea734313e0de10fa0cd9e3c6133e36ea4db2b7a49bde9ef019f72796b8e  Models/selfie_segmenter_landscape.tflite
 0f239c1d2699b42691b1dfec00e3904e24fa6066483f5fafcc82aec5ac4810a6  Icons/desktop-eye-sage.ico
 8257a9a59d9836324aef64024fdb02e55ac3857e52848e45c035dd1bc0045e5f  Icons/desktop-eye-transparent.png
 7ecbbf2ee6b04b10b872ed48abef02386649f9e448f1c73c8a0d3508380a66c2  Icons/eye-open-line-source.png

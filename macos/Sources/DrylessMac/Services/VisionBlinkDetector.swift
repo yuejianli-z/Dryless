@@ -30,81 +30,118 @@ struct VisionMeasurement {
 final class VisionBlinkDetector {
     private let request = VNDetectFaceLandmarksRequest()
 
-    func measure(pixelBuffer: CVPixelBuffer) -> VisionMeasurement {
-        let handler = VNImageRequestHandler(
-            cvPixelBuffer: pixelBuffer,
-            orientation: .up,
-            options: [:]
-        )
+    private var presence = PresenceTracker()
+    private var side = SideView()
+    private var generation: Int?
 
+    func measure(pixelBuffer: CVPixelBuffer, at now: TimeInterval, generation token: Int) -> VisionMeasurement {
+        if generation != token {
+            generation = token
+            presence = PresenceTracker()
+            side = SideView()
+        }
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         do {
             try handler.perform([request])
         } catch {
-            return VisionMeasurement(
-                eyeMeasurement: EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0),
-                landmarks: nil
-            )
+            side = SideView()
+            presence = PresenceTracker()
+            return unavailable(face: false)
         }
-
-        guard
-            let face = request.results?.first as? VNFaceObservation,
-            let landmarks = face.landmarks,
-            let leftEye = landmarks.leftEye,
-            let rightEye = landmarks.rightEye
-        else {
-            return VisionMeasurement(
-                eyeMeasurement: EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0),
-                landmarks: nil
-            )
+        guard let face = request.results?.first as? VNFaceObservation else {
+            side = SideView()
+            let vote = presence.sample(at: now, face: false) {
+                let people = VNDetectHumanRectanglesRequest()
+                people.upperBodyOnly = true
+                do {
+                    try handler.perform([people])
+                    guard let observations = people.results else { return nil }
+                    if observations.isEmpty { return false }
+                    return observations.contains { $0.confidence >= 0.6 } ? true : nil
+                } catch { return nil }
+            }
+            return unavailable(face: false, presence: vote)
         }
-
+        _ = presence.sample(at: now, face: true) { nil }
+        let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+        let yaw = face.yaw?.doubleValue ?? 0
+        guard let marks = face.landmarks,
+              let left = Eye(marks.leftEye, pupil: marks.leftPupil, box: face.boundingBox, size: size),
+              let right = Eye(marks.rightEye, pupil: marks.rightPupil, box: face.boundingBox, size: size),
+              EyeVisibility.reliable(leftWidth: left.width, rightWidth: right.width,
+                                     leftDetail: left.detail(pixelBuffer), rightDetail: right.detail(pixelBuffer),
+                                     yaw: yaw) else {
+            side = SideView()
+            return unavailable(face: true)
+        }
+        let lateral = side.sample(at: now, yaw: yaw, leftPupil: left.offset, rightPupil: right.offset)
         return VisionMeasurement(
-            eyeMeasurement: EyeMeasurement(
-                faceDetected: true,
-                leftOpenness: openness(for: leftEye),
-                rightOpenness: openness(for: rightEye)
-            ),
-            landmarks: EyeLandmarks(
-                left: normalizedPoints(for: leftEye, in: face),
-                right: normalizedPoints(for: rightEye, in: face)
-            )
-        )
+            eyeMeasurement: EyeMeasurement(faceDetected: true, leftOpenness: left.openness,
+                                           rightOpenness: right.openness, sideView: lateral),
+            landmarks: EyeLandmarks(left: left.points, right: right.points))
     }
 
-    private func openness(for region: VNFaceLandmarkRegion2D) -> Double {
-        let points = region.normalizedPoints
-        // Vision returns the eye contour clockwise: corner, upper lid points,
-        // opposite corner, then lower lid points. EAR keeps the reading relative
-        // to the eye itself rather than the camera's pixel scale.
-        if points.count >= 6 {
-            let width = distance(points[0], points[3])
-            guard width > 0.000_001 else { return 0 }
-            let lidGap = (distance(points[1], points[5]) + distance(points[2], points[4])) / 2
-            return max(0, lidGap / width)
+    private func unavailable(face: Bool, presence: Presence = .checking) -> VisionMeasurement {
+        VisionMeasurement(eyeMeasurement: EyeMeasurement(faceDetected: face, leftOpenness: 0,
+                          rightOpenness: 0, eyesTracked: false, presence: presence), landmarks: nil)
+    }
+
+    private struct Eye {
+        let points: [CGPoint]
+        let width: Double
+        let center: CGPoint
+        let openness: Double
+        let offset: Double?
+
+        init?(_ region: VNFaceLandmarkRegion2D?, pupil: VNFaceLandmarkRegion2D?,
+              box: CGRect, size: CGSize) {
+            guard let contour = region?.normalizedPoints, contour.count >= 4 else { return nil }
+            func imagePoint(_ p: CGPoint) -> CGPoint {
+                CGPoint(x: box.minX + box.width * p.x, y: 1 - box.minY - box.height * p.y)
+            }
+            func pixel(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * size.width, y: p.y * size.height) }
+            let normalized = contour.map(imagePoint)
+            guard normalized.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return nil }
+            points = normalized
+            let pixels = normalized.map(pixel)
+            guard let a = pixels.min(by: { $0.x < $1.x }), let b = pixels.max(by: { $0.x < $1.x }) else { return nil }
+            // Project onto the corner axis in pixels. Vision contour point counts vary by revision.
+            let dx = b.x - a.x, dy = b.y - a.y
+            let span = hypot(dx, dy)
+            guard span >= 8, dx > span * 0.5 else { return nil }
+            width = span
+            center = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let heights = pixels.map { (dx * ($0.y - a.y) - dy * ($0.x - a.x)) / (span * span) }
+            openness = (heights.max() ?? 0) - (heights.min() ?? 0)
+            if let pupil = pupil?.normalizedPoints.first {
+                let p = pixel(imagePoint(pupil))
+                offset = ((p.x - center.x) * dx + (p.y - center.y) * dy) / (span * span)
+            } else { offset = nil }
         }
 
-        guard points.count >= 4 else { return 0 }
-
-        let minX = points.map(\.x).min() ?? 0
-        let maxX = points.map(\.x).max() ?? 0
-        let minY = points.map(\.y).min() ?? 0
-        let maxY = points.map(\.y).max() ?? 0
-        let width = max(Double(maxX - minX), 0.000_001)
-        return max(0, Double(maxY - minY) / width)
-    }
-
-    private func distance(_ lhs: CGPoint, _ rhs: CGPoint) -> Double {
-        let dx = Double(lhs.x - rhs.x)
-        let dy = Double(lhs.y - rhs.y)
-        return hypot(dx, dy)
-    }
-
-    private func normalizedPoints(for region: VNFaceLandmarkRegion2D, in face: VNFaceObservation) -> [CGPoint] {
-        region.normalizedPoints.map { point in
-            let x = face.boundingBox.minX + point.x * face.boundingBox.width
-            let y = face.boundingBox.minY + point.y * face.boundingBox.height
-            // Vision uses a lower-left origin; SwiftUI's drawing space starts at the top-left.
-            return CGPoint(x: x, y: 1 - y)
+        // Verify local contrast separately from the inferred contour, even on a closed lid.
+        func detail(_ buffer: CVPixelBuffer) -> Double {
+            let x = Int(center.x), y = Int(center.y)
+            let rx = max(2, Int(width * 0.25)), ry = max(2, Int(width * 0.16))
+            guard x >= rx, y >= ry, x + rx <= CVPixelBufferGetWidth(buffer),
+                  y + ry <= CVPixelBufferGetHeight(buffer),
+                  CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+                  CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return 0 }
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+            let stride = CVPixelBufferGetBytesPerRow(buffer)
+            var sum = 0.0, squares = 0.0
+            for row in (y - ry)..<(y + ry) {
+                let bytes = base.advanced(by: stride * row).assumingMemoryBound(to: UInt8.self)
+                for column in (x - rx)..<(x + rx) {
+                    let i = column * 4
+                    let value = 0.114 * Double(bytes[i]) + 0.587 * Double(bytes[i + 1]) + 0.299 * Double(bytes[i + 2])
+                    sum += value
+                    squares += value * value
+                }
+            }
+            let count = Double(4 * rx * ry)
+            return sqrt(max(0, squares / count - (sum / count) * (sum / count)))
         }
     }
 }

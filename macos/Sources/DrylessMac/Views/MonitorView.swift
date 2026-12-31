@@ -4,6 +4,22 @@ import SwiftUI
 struct MonitorView: View {
     @ObservedObject var controller: AppController
 
+    var windowVisible = true
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var display = ReadingClock()
+    @State private var reading: Double?
+    @State private var displayedStamp: Double?
+    private var ticking: Bool {
+        windowVisible && phase != .background && !reduceMotion && controller.readmeDemo == nil &&
+            controller.observation?.result.eyeOpen == true && controller.snapshot.noBlinkSeconds != nil
+    }
+    private var elapsed: Double? {
+        guard let value = controller.snapshot.noBlinkSeconds else { return nil }
+        return displayedStamp == controller.readingStamp ? reading ?? value : value
+    }
+
+    @State private var window: SessionWindow = .automatic
     private let gap: CGFloat = 16
 
     var body: some View {
@@ -23,7 +39,22 @@ struct MonitorView: View {
                         statusPanel.frame(minHeight: 560)
                     }
                     .padding(16)
+                    .tint(BrandPalette.accent)
                 }
+            }
+        }
+        .task(id: ticking ? controller.readingStamp : nil) {
+            let stamp = controller.readingStamp
+            let now = ProcessInfo.processInfo.systemUptime
+            display.sync(elapsed: controller.snapshot.noBlinkSeconds, count: controller.snapshot.totalBlinks,
+                         stamp: stamp, now: now, running: ticking)
+            displayedStamp = stamp
+            reading = display.read(at: now)
+            guard ticking && now-stamp < 0.10 else { return }
+            for _ in 0..<2 {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard !Task.isCancelled, stamp == controller.readingStamp else { return }
+                reading = display.read(at: ProcessInfo.processInfo.systemUptime)
             }
         }
     }
@@ -31,18 +62,17 @@ struct MonitorView: View {
     private var cameraPanel: some View {
         AppCard(spacing: 12, fillsHeight: true) {
             SectionHeader(
-                title: copy(zh: "实时监控", en: "Live monitor"),
+                title: copy(zh: "实时监测", en: "Live monitor"),
                 subtitle: cameraSubtitle
             )
 
             CameraPreviewView(
-                image: controller.camera.previewImage,
+                feed: controller.camera.preview,
                 state: controller.camera.state,
                 primaryState: controller.primaryState,
                 language: controller.language,
                 previewVisible: controller.settingsStore.settings.previewVisible,
                 aspectRatio: cameraAspectRatio,
-                landmarks: controller.camera.eyeLandmarks,
                 onCameraAction: controller.toggleCamera
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -53,28 +83,28 @@ struct MonitorView: View {
                     value: "\(controller.snapshot.totalBlinks)",
                     systemImage: nil,
                     brandEyeState: controller.menuBarEyeState,
-                    tint: BrandPalette.sage
+                    tint: .primary
                 )
                 metricDivider
                 CompactMetric(
                     title: copy(zh: "当前频率", en: "Current rate"),
                     value: controller.snapshot.blinkRate.map { "\(Formatters.rate($0))/min" } ?? "-",
                     systemImage: "speedometer",
-                    tint: controller.snapshot.blinkRate == nil ? .secondary : .green
+                    tint: controller.snapshot.blinkRate.map(BrandPalette.rate) ?? .secondary
                 )
                 metricDivider
                 CompactMetric(
-                    title: copy(zh: "距上次眨眼", en: "Since last blink"),
-                    value: controller.snapshot.noBlinkSeconds.map(Formatters.seconds) ?? "-",
+                    title: copy(zh: "持续睁眼", en: "Eyes open"),
+                    value: elapsed.map { String(format: "%04.1fs", $0) } ?? "-",
                     systemImage: "timer",
-                    tint: controller.snapshot.alertLevel == nil ? .primary : .orange
+                    tint: controller.snapshot.alertLevel == nil ? .primary : BrandPalette.warning
                 )
                 metricDivider
                 CompactMetric(
                     title: copy(zh: "本次使用", en: "Session time"),
                     value: Formatters.duration(controller.snapshot.sessionDuration),
                     systemImage: "clock",
-                    tint: BrandPalette.sage
+                    tint: .primary
                 )
             }
             .frame(height: 58)
@@ -82,20 +112,28 @@ struct MonitorView: View {
             Divider()
 
             HStack(alignment: .firstTextBaseline) {
-                Text(copy(zh: "近 30 分钟", en: "Last 30 minutes"))
+                Text(copy(zh: "眨眼节律", en: "Blink rhythm"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(copy(zh: "每分钟眨眼频率 · 参考 15–20", en: "Blink rate · reference 15–20/min"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Picker(copy(zh: "窗口", en: "Window"), selection: $window) {
+                    ForEach(SessionWindow.allCases) { choice in
+                        let count = choice.count(for: controller.snapshot.recentMinutes.count)
+                        let label = choice == .automatic ? choice.title(language: controller.language) + " · " : ""
+                        Text(label + String(count) + copy(zh: " 分钟", en: " min")).tag(choice)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 130)
             }
 
             MinuteStripChart(
-                records: recentThirtyMinutes,
+                records: Array(controller.snapshot.recentMinutes.suffix(windowSize)),
                 language: controller.language,
                 showsValidityDetail: false,
-                emptyText: copy(zh: "记录满 1 分钟后显示", en: "Appears after one recorded minute")
+                emptyText: copy(zh: "记录满 1 分钟后显示", en: "Appears after one recorded minute"),
+                slotCount: windowSize
             )
+            .equatable()
             .frame(height: 82)
         }
     }
@@ -106,7 +144,7 @@ struct MonitorView: View {
                 RateRingView(
                     rate: controller.snapshot.blinkRate,
                     alertLevel: controller.snapshot.alertLevel,
-                    size: 132
+                    size: 132, visible: windowVisible
                 )
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -122,9 +160,9 @@ struct MonitorView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text(copy(zh: "参考范围 15–20 次/分钟", en: "Reference range 15–20 blinks/min"))
+                    Text(copy(zh: "参考范围 15–20 次/分钟", en: "Reference 15–20/min"))
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -133,8 +171,20 @@ struct MonitorView: View {
             actionBanner
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(copy(zh: "检测信号", en: "Detection signals"))
-                    .font(.headline)
+                HStack {
+                    Text(copy(zh: "检测信号", en: "Detection signals"))
+                        .font(.headline)
+                    Spacer()
+                    Button {
+                        controller.diagnosticsVisible.toggle()
+                    } label: {
+                        Label(copy(zh: "即时诊断", en: "Diagnostics"), systemImage: "waveform.path.ecg")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .keyboardShortcut("d", modifiers: [.control, .shift])
+                    .disabled(!controller.canShowDiagnostics)
+                }
 
                 SignalRow(
                     icon: controller.snapshot.faceDetected ? "person.crop.circle.fill" : "person.crop.circle.badge.questionmark",
@@ -157,22 +207,27 @@ struct MonitorView: View {
                     title: copy(zh: "下次眨眼提醒", en: "Next blink reminder"),
                     value: reminderProgress,
                     detail: reminderDetail,
-                    tint: .orange,
+                    tint: BrandPalette.warning,
                     markers: reminderMarkers
                 )
                 ProgressLine(
                     icon: "figure.walk",
-                    title: copy(zh: "20 分钟微休息", en: "20-minute microbreak"),
+                    title: copy(zh: "距微休息", en: "Next microbreak"),
                     value: min(1, controller.snapshot.microbreakPresenceSeconds / (20 * 60)),
                     detail: microbreakDetail,
                     tint: BrandPalette.sage
                 )
             }
 
-            EyeCareTipCarousel(
-                language: controller.language,
-                pausesAutomatically: controller.snapshot.alertLevel != nil || controller.snapshot.microbreakActive
-            )
+            Group {
+                if controller.diagnosticsVisible {
+                    EyeDiagnostics(frame: controller.observation, language: controller.language)
+                } else {
+                    EyeCareTipCarousel(language: controller.language,
+                        pausesAutomatically: !windowVisible || controller.snapshot.alertLevel != nil ||
+                            controller.snapshot.microbreakActive)
+                }
+            }
             .frame(maxHeight: .infinity, alignment: .bottom)
         }
     }
@@ -204,22 +259,26 @@ struct MonitorView: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.bordered)
-                .help(L10n.text("start_camera", controller.language))
                 .accessibilityLabel(L10n.text("start_camera", controller.language))
             }
         }
         .padding(12)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .panelSurface(inset: true)
     }
 
     private var statusDetail: String {
         switch controller.primaryState {
+        case .person: return copy(zh: "微休息继续计时，眨眼监测已暂停。", en: "Break timer active. Blink tracking paused.")
+        case .checking: return copy(zh: "正在检查画面中是否有人。", en: "Checking for a person in view.")
+        case .waiting: return copy(zh: "看清双眼后自动继续记录。", en: "Tracking resumes when both eyes are visible.")
+        case .resting: return copy(zh: "睁眼后重新计时。", en: "The timer restarts when you open your eyes.")
+        case .sideView: return copy(zh: "仍可识别双眼，继续记录。", en: "Both eyes are visible. Tracking continues.")
         case .monitoring:
-            return copy(zh: "检测稳定，继续自然眨眼。", en: "Tracking is stable. Keep blinking naturally.")
+            return copy(zh: "正在记录最近 60 秒的眨眼频率。", en: "Tracking your last 60 seconds.")
         case .alert:
-            return copy(zh: "眨几次眼即可重置提醒进度。", en: "Blink a few times to reset the reminder.")
+            return copy(zh: "轻轻眨一下即可重新计时。", en: "Blink gently to reset the timer.")
         case .paused:
-            return copy(zh: "仍在检测和记录，只暂停自动提醒。", en: "Detection and history continue; automatic reminders are paused.")
+            return copy(zh: "仍在检测和记录，只暂停自动提醒。", en: "Tracking continues with reminders paused.")
         case .microbreak:
             return copy(zh: "看向远处，休息约 20 秒。", en: "Look into the distance for about 20 seconds.")
         case .calibrating:
@@ -240,6 +299,8 @@ struct MonitorView: View {
         case .cameraUnavailable, .cameraError: return copy(zh: "检查摄像头连接", en: "Check the camera connection")
         case .paused: return copy(zh: "提醒暂时安静", en: "Reminders are quiet")
         case .microbreak: return copy(zh: "看远处 20 秒", en: "Look away for 20 seconds")
+        case .person, .checking, .waiting: return copy(zh: "让双眼回到画面中", en: "Bring both eyes into view")
+        case .resting: return copy(zh: "自动提醒已暂停", en: "Automatic cues paused")
         case .noFace: return copy(zh: "回到取景区域", en: "Return to the frame")
         case .calibrating: return copy(zh: "保持自然睁眼", en: "Keep your eyes naturally open")
         case .alert: return copy(zh: "现在轻眨几次", en: "Blink gently now")
@@ -249,6 +310,8 @@ struct MonitorView: View {
 
     private var actionDetail: String {
         switch controller.primaryState {
+        case .monitoring, .sideView:
+            return copy(zh: "每次眨眼后，睁眼计时从零开始。", en: "Each blink resets the open-eye timer.")
         case .permissionDenied:
             return copy(zh: "在系统设置的隐私与安全性中允许 Dryless。", en: "Allow Dryless in System Settings, Privacy & Security.")
         case .cameraUnavailable, .cameraError:
@@ -263,12 +326,10 @@ struct MonitorView: View {
     private var actionIcon: String { controller.primaryState.systemImage }
     private var actionTint: Color { controller.primaryState.tint }
 
-    private var recentThirtyMinutes: [MinuteBlinkRecord] {
-        Array(controller.snapshot.recentMinutes.suffix(30))
-    }
+    private var windowSize: Int { window.count(for: controller.snapshot.recentMinutes.count) }
 
     private var cameraAspectRatio: CGFloat {
-        let size = controller.camera.actualResolution ?? controller.camera.previewImage?.size ?? configuredCameraSize
+        let size = controller.camera.actualResolution ?? configuredCameraSize
         guard size.width > 0, size.height > 0 else { return 4.0 / 3.0 }
         return size.width / size.height
     }
@@ -297,13 +358,13 @@ struct MonitorView: View {
     }
 
     private var reminderProgress: Double {
-        guard let elapsed = controller.snapshot.noBlinkSeconds else { return 0 }
+        guard let elapsed else { return 0 }
         return min(1, elapsed / reminderFinalThreshold)
     }
 
     private var reminderDetail: String {
         if controller.isPaused { return copy(zh: "已暂停", en: "Paused") }
-        guard let elapsed = controller.snapshot.noBlinkSeconds else { return "-" }
+        guard let elapsed else { return "-" }
         let delay = Double(controller.settingsStore.settings.alertDelaySeconds)
         let interval = Double(max(1, controller.settingsStore.settings.escalationIntervalSeconds))
         let remaining: Double
@@ -333,9 +394,9 @@ struct MonitorView: View {
 
     private var microbreakDetail: String {
         if controller.snapshot.microbreakActive {
-            return Formatters.seconds(controller.snapshot.microbreakRemainingSeconds)
+            return String(Int(controller.snapshot.microbreakRemainingSeconds)) + "s"
         }
-        return Formatters.duration(controller.snapshot.microbreakPresenceSeconds)
+        return Formatters.duration(max(0, 1200 - controller.snapshot.microbreakPresenceSeconds))
     }
 
     private func copy(zh: String, en: String) -> String {
@@ -366,11 +427,12 @@ private struct CompactMetric: View {
             .foregroundStyle(.secondary)
 
             Text(value)
+                .monospacedDigit()
                 .font(.system(size: 18, weight: .semibold, design: .rounded))
                 .foregroundStyle(tint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .contentTransition(.numericText())
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -399,6 +461,7 @@ private struct SignalRow: View {
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Text(value)
+                .monospacedDigit()
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)

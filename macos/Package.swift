@@ -13,15 +13,17 @@ let package = Package(
         .executable(name: "DrylessCoreChecks", targets: ["DrylessCoreChecks"])
     ],
     targets: [
+        .target(name: "CMediaPipe"),
         .target(
             name: "DrylessCore",
             path: "Sources/DrylessCore"
         ),
         .executableTarget(
             name: "DrylessMac",
-            dependencies: ["DrylessCore"],
+            dependencies: ["DrylessCore", "CMediaPipe"],
             path: "Sources/DrylessMac",
             resources: [
+                .copy("Resources/Models"),
                 .copy("Resources/Sounds"),
                 .copy("Resources/Icons"),
                 .copy("Resources/Licenses"),
