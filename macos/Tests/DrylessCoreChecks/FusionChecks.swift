@@ -86,6 +86,15 @@ func checkScoredGates() throws {
         t.feed(shutPair, down, minimum)
         try expect(t.feed(wide, up).blinked, "Observed consecutive samples")
     }
+    var interrupted = Trace(2, ratio: 0.60)
+    interrupted.feed((0.30, 0.30), up, 12)
+    interrupted.feed(shutPair, down)
+    interrupted.feed((0.03, 0.30), EyeScores(left: 0.02, right: 0.98))
+    let partial = interrupted.feed((0.195, 0.195), EyeScores(left: 0.5, right: 0.5), 5)
+    try expect(partial.state == .opening && interrupted.clock.elapsed == 0,
+               "Occlusion must not resume the reminder on partial reopening")
+    let full = interrupted.feed((0.30, 0.30), up)
+    try expect(full.eyeOpen && full.totalBlinks == 0, "Interrupted closure must not qualify")
     var time = Trace(0, 80)
     time.feed(wide, up, 12)
     time.feed(shutPair, down, 2)

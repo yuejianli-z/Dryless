@@ -183,6 +183,7 @@ struct MonitorView: View {
                     }
                     .buttonStyle(.borderless)
                     .keyboardShortcut("d", modifiers: [.control, .shift])
+                    .disabled(!controller.canShowDiagnostics)
                 }
 
                 SignalRow(

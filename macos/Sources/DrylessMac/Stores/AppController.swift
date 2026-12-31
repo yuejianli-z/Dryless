@@ -12,7 +12,11 @@ final class AppController: ObservableObject {
         uniqueKeysWithValues: AlertLevel.allCases.map { ($0, 0) }
     )
     @Published var historyError: String?
-    @Published var exportResult: String?
+    enum ExportResult {
+        case saved(String)
+        case failed(String)
+    }
+    @Published private(set) var exportResult: ExportResult?
     @Published private(set) var exporting = false
 
     let settingsStore: SettingsStore
@@ -21,7 +25,18 @@ final class AppController: ObservableObject {
     let readmeDemo: ReadmeDemoFixture?
 
     private let alerts = AlertService()
-    @Published var diagnosticsVisible = false
+    @Published private var diagnosticsRequested = false
+    var canShowDiagnostics: Bool {
+        camera.state == .running && settingsStore.settings.previewVisible
+    }
+    // Hiding the preview only suspends the panel. Ending capture clears the opt-in.
+    var diagnosticsVisible: Bool {
+        get { canShowDiagnostics && diagnosticsRequested }
+        set {
+            guard canShowDiagnostics else { return }
+            diagnosticsRequested = newValue
+        }
+    }
     private(set) var observation: FrameObservation?
     private(set) var readingStamp: TimeInterval = 0
     private var cues = CuePolicy()
@@ -274,27 +289,27 @@ final class AppController: ObservableObject {
 
     func exportHistory(from start: Date, through end: Date) {
         guard !exporting else { return }
+        exporting = true
+        exportResult = nil
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "Dryless-history.csv"
         guard panel.runModal() == .OK, let url = panel.url else {
-            exportResult = nil
+            exporting = false
             return
         }
 
         let snapshot = historyStore.exportSnapshot()
-        exporting = true
-        exportResult = nil
         Task {
             defer { exporting = false }
             do {
                 try await Task.detached(priority: .utility) {
                     try snapshot.exportCSV(from: start, through: end, to: url)
                 }.value
-                exportResult = language == .zh ? "已导出到 \(url.lastPathComponent)" : "Exported to \(url.lastPathComponent)"
+                exportResult = .saved(url.lastPathComponent)
             } catch {
-                exportResult = error.localizedDescription
+                exportResult = .failed(error.localizedDescription)
                 NSSound.beep()
             }
         }
@@ -444,6 +459,7 @@ final class AppController: ObservableObject {
 
     private func cameraStateDidChange(_ state: CameraState) {
         defer { previousCameraState = state }
+        if state != .running { diagnosticsRequested = false }
         if state == .running, previousCameraState != .running, readmeDemo == nil {
             beginSession()
         } else if state != .running, previousCameraState == .running {

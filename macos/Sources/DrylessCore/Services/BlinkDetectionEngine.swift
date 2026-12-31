@@ -264,6 +264,8 @@ public struct BlinkDetectionEngine {
         private var began: Date?
         private var recovery: Date?
         private var frames = 0
+        // An ambiguous sample breaks the frame count, but does not prove reopening.
+        private var awaitingReopen = false
         private var qualified = false
         private var deepEnough = false
         private var previousMargin: Double?
@@ -311,6 +313,7 @@ public struct BlinkDetectionEngine {
                 }
                 recovery = nil
                 frames += 1
+                awaitingReopen = true
                 state = .closed
                 let elapsed = date.timeIntervalSince(began ?? date)
                 deepEnough = (low + high) / 2 < threshold || elapsed >= 0.029_999
@@ -330,16 +333,15 @@ public struct BlinkDetectionEngine {
             if !qualified { lowest = nil }
             var ambiguous = low < 0.45 || (low < threshold && ratio < 0.60)
             if scores != nil { ambiguous = !reopened && (ambiguous || bothShut) }
-            let waiting = state == .closed || state == .opening || qualified
             if low < threshold || bothShut { recovery = nil }
-            if waiting && low >= threshold && !bothShut && recovery == nil { recovery = date }
+            if awaitingReopen && low >= threshold && !bothShut && recovery == nil { recovery = date }
             let sustained = recovery.map { date.timeIntervalSince($0) >= 0.20 } ?? false
             if recovered || reopened || sustained {
                 let hit = qualified || recovered
                 self = Closure()
                 return hit
             }
-            state = ambiguous ? .unknown : waiting ? (low >= threshold ? .opening : .unknown) : .open
+            state = ambiguous ? .unknown : awaitingReopen ? (low >= threshold ? .opening : .unknown) : .open
             return false
         }
     }

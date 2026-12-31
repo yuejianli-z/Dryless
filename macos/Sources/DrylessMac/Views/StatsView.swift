@@ -81,10 +81,17 @@ struct StatsView: View {
                 }
             }
 
-            if let message = controller.exportResult {
-                Label(message, systemImage: "checkmark.circle")
+            switch controller.exportResult {
+            case .saved(let name):
+                Label(copy(zh: "已导出到 \(name)", en: "Exported to \(name)"), systemImage: "checkmark.circle")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .failed(let reason):
+                Label(copy(zh: "导出失败。\(reason)", en: "Export failed. \(reason)"), systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(BrandPalette.danger)
+            case nil:
+                EmptyView()
             }
             if let error = controller.historyError {
                 Label(error, systemImage: "exclamationmark.triangle")

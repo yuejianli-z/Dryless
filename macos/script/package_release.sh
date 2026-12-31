@@ -13,7 +13,7 @@ RELEASE_DIR="$ROOT_DIR/release"
 if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
   DISPLAY_NAME="Dryless Preview"
   BUNDLE_ID="$BUNDLE_ID.preview"
-  BUILD_VERSION="300.8"
+  BUILD_VERSION="300.9"
   if [[ -z "${DRYLESS_OUTPUT_DIR:-}" ]]; then
     mkdir -p "$ROOT_DIR/dist"
     RELEASE_DIR="$(mktemp -d "$ROOT_DIR/dist/preview.XXXXXX")"
@@ -55,6 +55,9 @@ fi
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp -X "$BUILD_BINARY" "$APP_MACOS/$APP_NAME"
 cp -RX "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
+# Keep repository-wide notices separate from the macOS dependency list.
+mkdir -p "$APP_RESOURCES/ProjectNotices"
+cp -X "$ROOT_DIR/../LICENSE" "$ROOT_DIR/../THIRD_PARTY_NOTICES.md" "$APP_RESOURCES/ProjectNotices/"
 bash "$ROOT_DIR/script/embed_mediapipe.sh" "$APP_CONTENTS"
 
 ICON_SOURCE="$ROOT_DIR/Sources/DrylessMac/Resources/Icons/desktop-eye-sage.ico"
