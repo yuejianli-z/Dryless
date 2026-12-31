@@ -26,12 +26,8 @@ public struct MicrobreakTracker {
         let wasActive = promptUntil != nil
         var delta = lastTime.map { max(0, now - $0) } ?? 0
 
-        if paused {
+        if paused || delta > Self.trackingGraceSeconds {
             resetState()
-            delta = 0
-        } else if delta > Self.trackingGraceSeconds, promptUntil == nil {
-            presence = 0
-            absentSince = nil
             delta = 0
         }
 

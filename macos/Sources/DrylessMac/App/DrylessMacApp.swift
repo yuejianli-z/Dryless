@@ -5,6 +5,7 @@ import SwiftUI
 struct DrylessMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var controller: AppController
+    @AppStorage(DrylessAppearance.key) private var appearance = DrylessAppearance.initial
 
     init() {
         if let fixture = ReadmeDemoFixture.fromArguments() {
@@ -24,7 +25,8 @@ struct DrylessMacApp: App {
         WindowGroup("Dryless", id: "main") {
             ContentView()
                 .environmentObject(controller)
-                .tint(BrandPalette.sage)
+                .tint(BrandPalette.accent)
+                .preferredColorScheme(controller.readmeDemo == nil ? appearance.scheme : nil)
                 .frame(
                     minWidth: 840,
                     idealWidth: 1000,
@@ -35,6 +37,9 @@ struct DrylessMacApp: App {
                 )
                 .task {
                     controller.start()
+                    if controller.readmeDemo != nil {
+                        NSLog("Dryless demo window ready. Camera input and update requests are disabled.")
+                    }
                 }
         }
         .defaultSize(width: 1000, height: 590)
@@ -86,6 +91,9 @@ struct DrylessMacApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--readme-demo") {
+            NSLog("Dryless demo finished launching.")
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }

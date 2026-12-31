@@ -3,13 +3,14 @@ import DrylessCore
 import SwiftUI
 
 struct CameraPreviewView: View {
-    var image: NSImage?
+    @ObservedObject var feed: CameraPreviewFeed
+    private var image: NSImage? { feed.frame?.image }
     var state: CameraState
     var primaryState: PrimaryAppState
     var language: AppLanguage
     var previewVisible: Bool
     var aspectRatio: CGFloat
-    var landmarks: EyeLandmarks?
+    private var landmarks: EyeLandmarks? { feed.frame?.landmarks }
     var onCameraAction: () -> Void
 
     var body: some View {
@@ -26,7 +27,7 @@ struct CameraPreviewView: View {
     private var previewCanvas: some View {
         ZStack {
             Rectangle()
-                .fill(Color.black)
+                .fill(state == .running && previewVisible && image != nil ? Color.black : BrandPalette.inset)
 
             if state == .running, previewVisible, let image {
                 ZStack {
@@ -53,9 +54,12 @@ struct CameraPreviewView: View {
                             onCameraAction()
                         } label: {
                             Image(systemName: "stop.fill")
+                                .foregroundStyle(.white)
+                                .frame(width: 26, height: 26)
+                                .background(.black.opacity(0.58), in: Circle())
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
                         .accessibilityLabel(L10n.text("stop_camera", language))
                     }
                 }
@@ -76,7 +80,7 @@ struct CameraPreviewView: View {
             BrandEyeImage(
                 state: state == .running ? .open : .closed,
                 size: 62,
-                tint: BrandPalette.sage.opacity(0.78)
+                tint: BrandPalette.cameraOverlay
             )
 
             VStack(spacing: 4) {
@@ -86,7 +90,7 @@ struct CameraPreviewView: View {
                 if let detail = state.failureDetail(language: language) {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.48))
+                        .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 340)
@@ -137,12 +141,12 @@ private struct EyeLandmarkOverlay: View {
                     path.addLine(to: point(node, in: size))
                 }
                 path.closeSubpath()
-                context.stroke(path, with: .color(BrandPalette.sage.opacity(0.64)), lineWidth: 0.45)
+                context.stroke(path, with: .color(BrandPalette.cameraOverlay.opacity(0.64)), lineWidth: 0.45)
 
                 for node in eye {
                     let center = point(node, in: size)
                     let dot = CGRect(x: center.x - 0.55, y: center.y - 0.55, width: 1.1, height: 1.1)
-                    context.fill(Path(ellipseIn: dot), with: .color(BrandPalette.sage.opacity(0.76)))
+                    context.fill(Path(ellipseIn: dot), with: .color(BrandPalette.cameraOverlay.opacity(0.76)))
                 }
             }
         }

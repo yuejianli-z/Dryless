@@ -1,6 +1,16 @@
 import CoreFoundation
 import Foundation
 
+private extension MinuteBlinkRecord {
+    // Legacy records have no exposure metadata and represent whole minutes.
+    // Do not infer actual viewing time for the optional GitHub invitation.
+    var rateSeconds: Double {
+        guard blinks != nil else { return 0 }
+        guard let validSeconds else { return 60 }
+        return (LiveBlinkWindow.minimumValidSeconds...60).contains(validSeconds) ? validSeconds : 0
+    }
+}
+
 public enum HistoryStoreError: LocalizedError {
     case unrecognizedFormat
 
@@ -82,14 +92,16 @@ public final class HistoryStore {
         let end = calendar.startOfDay(for: max(startDate, endDate))
         let dayAfterEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
         let selected = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < dayAfterEnd }
-        let valid = selected.filter { $0.blinks != nil }
+        let valid = selected.filter { $0.rateSeconds > 0 }
         let total = valid.compactMap(\.blinks).reduce(0, +)
         let validDays = Set(valid.map { calendar.startOfDay(for: $0.bucketStart) })
         let summary = HistorySummary(
+            durationMinutes: valid.reduce(0.0) { $0 + $1.rateSeconds } / 60,
             totalBlinks: total,
             recordedMinutes: valid.count,
             recordedDays: validDays.count,
-            averageRate: valid.isEmpty ? nil : Double(total) / Double(valid.count)
+            averageRate: weightedRate(total: total, records: valid),
+            validSeconds: valid.reduce(0.0) { $0 + ($1.validSeconds ?? 0) }
         )
         let grain = resolvedGrain(requestedGrain, start: start, end: end, calendar: calendar)
         let periods = aggregate(valid, from: start, through: end, grain: grain, calendar: calendar)
@@ -99,8 +111,13 @@ public final class HistoryStore {
             grain: grain,
             summary: summary,
             periods: periods,
-            missingRecords: selected.filter { $0.blinks == nil }.count
+            missingRecords: selected.count - valid.count
         )
+    }
+
+    private func weightedRate(total: Int, records: [MinuteBlinkRecord]) -> Double? {
+        let seconds = records.reduce(0.0) { $0 + $1.rateSeconds }
+        return seconds > 0 ? Double(total) * 60 / seconds : nil
     }
 
     public func loadDailyStats(
@@ -110,18 +127,21 @@ public final class HistoryStore {
     ) throws -> [DailyBlinkStats] {
         let end = calendar.startOfDay(for: now)
         let start = calendar.date(byAdding: .day, value: -(max(1, days) - 1), to: end) ?? end
-        let records = try loadRecords()
+        let afterEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
+        let records = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < afterEnd && $0.rateSeconds > 0 }
+        let grouped = Dictionary(grouping: records) { calendar.startOfDay(for: $0.bucketStart) }
         return dates(from: start, through: end, calendar: calendar).compactMap { day in
-            let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
-            let values = records.filter { $0.bucketStart >= day && $0.bucketStart < next }.compactMap(\.blinks)
+            let samples = grouped[day, default: []]
+            let values = samples.compactMap(\.blinks)
             guard !values.isEmpty else { return nil }
-            let rates = values.map(Double.init)
+            let total = values.reduce(0, +)
+            let rates = samples.map { Double($0.blinks ?? 0) * 60 / $0.rateSeconds }
             return DailyBlinkStats(
                 date: day,
-                averageRate: Double(values.reduce(0, +)) / Double(values.count),
+                averageRate: weightedRate(total: total, records: samples) ?? 0,
                 minimumRate: rates.min() ?? 0,
                 maximumRate: rates.max() ?? 0,
-                totalBlinks: values.reduce(0, +),
+                totalBlinks: total,
                 recordedMinutes: values.count,
                 minuteRates: rates
             )
@@ -131,14 +151,15 @@ public final class HistoryStore {
     public func todayHourly(now: Date = Date(), calendar: Calendar = .current) throws -> [HourlyBlinkStats] {
         let start = calendar.startOfDay(for: now)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        let records = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < end && $0.blinks != nil }
+        let records = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < end && $0.rateSeconds > 0 }
         let grouped = Dictionary(grouping: records) { calendar.component(.hour, from: $0.bucketStart) }
         return grouped.keys.sorted().map { hour in
-            let values = grouped[hour, default: []].compactMap(\.blinks)
+            let samples = grouped[hour, default: []]
+            let values = samples.compactMap(\.blinks)
             let total = values.reduce(0, +)
             return HourlyBlinkStats(
                 hour: hour,
-                averageRate: values.isEmpty ? 0 : Double(total) / Double(values.count),
+                averageRate: weightedRate(total: total, records: samples) ?? 0,
                 totalBlinks: total,
                 recordedMinutes: values.count
             )
@@ -151,15 +172,17 @@ public final class HistoryStore {
             ?? max(startDate, endDate).addingTimeInterval(86_400)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let local = DateFormatter()
+        local.locale = Locale(identifier: "en_US_POSIX")
+        local.calendar = calendar
+        local.timeZone = calendar.timeZone
+        local.dateFormat = "yyyy-MM-dd,HH:mm"
         var rows = ["bucket_start,local_date,local_time,blinks,valid_seconds,session_id,missing_reason"]
         for record in try loadRecords().filter({ $0.bucketStart >= start && $0.bucketStart < end }) {
-            let date = record.bucketStart.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits))
-            let time = record.bucketStart.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
             rows.append([
                 formatter.string(from: record.bucketStart),
-                date,
-                time,
-                record.blinks.map(String.init) ?? "",
+                local.string(from: record.bucketStart),
+                record.rateSeconds > 0 ? (record.blinks.map(String.init) ?? "") : "",
                 record.validSeconds.map { String(format: "%.3f", $0) } ?? "",
                 escapeCSV(record.sessionID ?? ""),
                 escapeCSV(record.missingReason ?? "")
@@ -190,11 +213,19 @@ public final class HistoryStore {
         grain: HistoryGrain,
         calendar: Calendar
     ) -> [HistoryPeriod] {
+        // report() supplies chronological records. Walk them once even for
+        // long, fine-grained reports instead of rescanning for each period.
+        var cursor = 0
+        func recordsBefore(_ endDate: Date) -> [MinuteBlinkRecord] {
+            let first = cursor
+            while cursor < records.count && records[cursor].bucketStart < endDate { cursor += 1 }
+            return Array(records[first..<cursor])
+        }
         if grain == .hour {
             return (0..<24).map { hour in
                 let hourStart = calendar.date(byAdding: .hour, value: hour, to: start) ?? start
                 let hourEnd = calendar.date(byAdding: .hour, value: 1, to: hourStart) ?? hourStart.addingTimeInterval(3_600)
-                return makePeriod(records.filter { $0.bucketStart >= hourStart && $0.bucketStart < hourEnd }, start: hourStart, end: hourEnd, naturalStart: hourStart, isPartial: false, calendar: calendar)
+                return makePeriod(recordsBefore(hourEnd), start: hourStart, end: hourEnd, naturalStart: hourStart, isPartial: false, calendar: calendar)
             }
         }
 
@@ -205,7 +236,7 @@ public final class HistoryStore {
             let naturalEnd = nextPeriod(after: naturalStart, grain: grain, calendar: calendar)
             let visibleStart = max(start, naturalStart)
             let visibleEnd = min(rangeEnd, naturalEnd)
-            let matching = records.filter { $0.bucketStart >= visibleStart && $0.bucketStart < visibleEnd }
+            let matching = recordsBefore(visibleEnd)
             periods.append(makePeriod(matching, start: visibleStart, end: visibleEnd, naturalStart: naturalStart, isPartial: visibleStart != naturalStart || visibleEnd != naturalEnd, calendar: calendar))
             naturalStart = naturalEnd
         }
@@ -222,16 +253,18 @@ public final class HistoryStore {
     ) -> HistoryPeriod {
         let values = records.compactMap(\.blinks)
         let total = values.isEmpty ? nil : values.reduce(0, +)
-        return HistoryPeriod(
+        var period = HistoryPeriod(
             start: start,
             end: end,
             naturalStart: naturalStart,
             isPartial: isPartial,
             recordedMinutes: values.count,
             totalBlinks: total,
-            averageRate: total.map { Double($0) / Double(values.count) },
+            averageRate: total.flatMap { weightedRate(total: $0, records: records) },
             recordedDays: Set(records.map { calendar.startOfDay(for: $0.bucketStart) }).count
         )
+        period.durationMinutes = records.reduce(0.0) { $0 + $1.rateSeconds } / 60
+        return period
     }
 
     private func periodStart(containing date: Date, grain: HistoryGrain, calendar: Calendar) -> Date {

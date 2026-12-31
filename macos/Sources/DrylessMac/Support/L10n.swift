@@ -2,6 +2,10 @@ import DrylessCore
 import Foundation
 
 enum L10n {
+    static func locale(_ language: AppLanguage) -> Locale {
+        Locale(identifier: language == .zh ? "zh_CN" : "en_US")
+    }
+
     static func text(_ key: String, _ language: AppLanguage) -> String {
         strings[language]?[key] ?? strings[.en]?[key] ?? key
     }
@@ -35,7 +39,9 @@ enum L10n {
             "settings_detection": "Detection",
             "settings_sound": "Sound",
             "settings_camera": "Camera and preview",
-            "settings_language": "Language",
+            "settings_language": "Language & appearance",
+            "star_prompt": "Finding Dryless useful? Give it a star on GitHub.",
+            "dismiss": "Dismiss",
             "first_alert": "First reminder",
             "escalation": "Stage interval",
             "blink_threshold": "Eye-closure threshold",
@@ -84,7 +90,9 @@ enum L10n {
             "settings_detection": "检测参数",
             "settings_sound": "声音",
             "settings_camera": "摄像头与预览",
-            "settings_language": "Language",
+            "settings_language": "语言与外观",
+            "star_prompt": "喜欢 Dryless？欢迎在 GitHub 点一颗星。",
+            "dismiss": "关闭",
             "first_alert": "首次提醒",
             "escalation": "档位间隔",
             "blink_threshold": "闭眼比例阈值",

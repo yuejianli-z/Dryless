@@ -22,6 +22,8 @@ public struct AppSettings: Codable, Equatable {
     public var alertDelaySeconds: Int
     public var escalationIntervalSeconds: Int
     public var blinkRatioThreshold: Double
+    public var minClosedFrames: Int
+    public var minClosedMilliseconds: Int
     public var processEveryNFrames: Int
     public var cameraIndex: Int
     public var cameraWidth: Int
@@ -38,6 +40,8 @@ public struct AppSettings: Codable, Equatable {
         alertDelaySeconds: Int = 8,
         escalationIntervalSeconds: Int = 5,
         blinkRatioThreshold: Double = 0.60,
+        minClosedFrames: Int = 0,
+        minClosedMilliseconds: Int = 0,
         processEveryNFrames: Int = 1,
         cameraIndex: Int = 0,
         cameraWidth: Int = 640,
@@ -51,6 +55,8 @@ public struct AppSettings: Codable, Equatable {
         self.alertDelaySeconds = alertDelaySeconds
         self.escalationIntervalSeconds = escalationIntervalSeconds
         self.blinkRatioThreshold = blinkRatioThreshold
+        self.minClosedFrames = min(10, max(0, minClosedFrames))
+        self.minClosedMilliseconds = minClosedFrames > 0 ? 0 : min(300, max(0, minClosedMilliseconds))
         self.processEveryNFrames = processEveryNFrames
         self.cameraIndex = cameraIndex
         self.cameraWidth = cameraWidth
@@ -68,6 +74,10 @@ public struct AppSettings: Codable, Equatable {
         alertDelaySeconds = (try? container.decode(Int.self, forKey: .alertDelaySeconds)) ?? defaults.alertDelaySeconds
         escalationIntervalSeconds = (try? container.decode(Int.self, forKey: .escalationIntervalSeconds)) ?? defaults.escalationIntervalSeconds
         blinkRatioThreshold = (try? container.decode(Double.self, forKey: .blinkRatioThreshold)) ?? defaults.blinkRatioThreshold
+        let frames = (try? container.decode(Int.self, forKey: .minClosedFrames)) ?? 0
+        let milliseconds = (try? container.decode(Int.self, forKey: .minClosedMilliseconds)) ?? 0
+        minClosedFrames = min(10, max(0, frames))
+        minClosedMilliseconds = frames > 0 ? 0 : min(300, max(0, milliseconds))
         processEveryNFrames = (try? container.decode(Int.self, forKey: .processEveryNFrames)) ?? defaults.processEveryNFrames
         cameraIndex = (try? container.decode(Int.self, forKey: .cameraIndex)) ?? defaults.cameraIndex
         cameraWidth = (try? container.decode(Int.self, forKey: .cameraWidth)) ?? defaults.cameraWidth

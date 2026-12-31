@@ -21,7 +21,7 @@ public struct LiveBlinkSnapshot: Equatable {
 public struct LiveBlinkWindow {
     public static let windowSeconds: TimeInterval = 60
     public static let minimumValidSeconds: TimeInterval = 30
-    public static let maximumSampleGap: TimeInterval = 1
+    public static let maximumSampleGap = OpenEyeClock.maxGap
 
     private struct Span {
         var begin: TimeInterval
@@ -37,7 +37,9 @@ public struct LiveBlinkWindow {
     private let startDate: Date
     private let sessionID: String
     private var previousUptime: TimeInterval?
-    private var previousWasValid = false
+    private var lastOpen: TimeInterval?
+    private var closedAt: TimeInterval?
+    private var armed = false
     private var events: [TimeInterval] = []
     private var spans: [Span] = []
     private var buckets: [Int: Bucket] = [:]
@@ -49,25 +51,48 @@ public struct LiveBlinkWindow {
         self.sessionID = sessionID
     }
 
-    public mutating func sample(at uptime: TimeInterval, valid: Bool, blinked: Bool) throws -> LiveBlinkSnapshot {
+    public mutating func sample(at uptime: TimeInterval, state: EyeState, blinked: Bool) throws -> LiveBlinkSnapshot {
         guard uptime.isFinite, uptime >= startUptime, previousUptime.map({ uptime >= $0 }) ?? true else {
             throw LiveBlinkWindowError.nonMonotonicSample
         }
-
-        let continuous = previousUptime.map {
-            valid && previousWasValid && uptime > $0 && uptime - $0 <= Self.maximumSampleGap
-        } ?? false
-
-        if continuous, let previousUptime {
-            addExposure(from: previousUptime, to: uptime)
-            if blinked {
-                events.append(uptime)
-                let index = Int((uptime - startUptime) / 60)
-                buckets[index, default: Bucket()].blinks += 1
-            }
+        let delta = previousUptime.map { uptime - $0 } ?? 0
+        previousUptime = uptime
+        if delta > Self.maximumSampleGap || closedAt.map({ uptime - $0 >= OpenEyeClock.rest - 1e-9 }) == true {
+            lastOpen = nil
+            armed = false
         }
+        // Do not seal the previous minute until we know which side of 800 ms this falls on.
+        if (state == .closed || state == .opening) && armed {
+            if closedAt == nil { closedAt = uptime }
+            if lastOpen != nil { return snapshot(at: uptime, completed: []) }
+            return closeMinutes(at: uptime)
+        }
+        closedAt = nil
+        if state == .open {
+            if let lastOpen, lastOpen < uptime { addExposure(from: lastOpen, to: uptime) }
+            if blinked && armed && delta > 0 {
+                events.append(uptime)
+                buckets[minuteIndex(at: uptime), default: Bucket()].blinks += 1
+            }
+            lastOpen = uptime
+            armed = true
+        } else {
+            lastOpen = nil
+            if state != .unknown { armed = false }
+        }
+        return closeMinutes(at: uptime)
+    }
 
-        let currentMinute = Int((uptime - startUptime) / 60)
+    public mutating func finish() -> [MinuteBlinkRecord] {
+        guard let previousUptime, closedAt != nil else { return [] }
+        closedAt = nil
+        lastOpen = nil
+        armed = false
+        return closeMinutes(at: previousUptime).completedMinutes
+    }
+
+    private mutating func closeMinutes(at uptime: TimeInterval) -> LiveBlinkSnapshot {
+        let currentMinute = minuteIndex(at: uptime)
         var completed: [MinuteBlinkRecord] = []
         while nextMinute < currentMinute {
             let bucket = buckets.removeValue(forKey: nextMinute) ?? Bucket()
@@ -85,8 +110,10 @@ public struct LiveBlinkWindow {
             nextMinute += 1
         }
 
-        previousUptime = uptime
-        previousWasValid = valid
+        return snapshot(at: uptime, completed: completed)
+    }
+
+    private mutating func snapshot(at uptime: TimeInterval, completed: [MinuteBlinkRecord]) -> LiveBlinkSnapshot {
 
         let cutoff = uptime - Self.windowSeconds
         events.removeAll { $0 <= cutoff }
@@ -109,11 +136,27 @@ public struct LiveBlinkWindow {
         )
     }
 
+    private func minuteIndex(at uptime: TimeInterval) -> Int {
+        // (start + 60) - start can round just below 60. Use the same absolute
+        // boundary as addExposure to keep the cursor advancing on every step.
+        let index = Int((uptime - startUptime) / 60)
+        if uptime >= startUptime + TimeInterval((index + 1) * 60) { return index + 1 }
+        if index > 0 && uptime < startUptime + TimeInterval(index * 60) { return index - 1 }
+        return index
+    }
+
     private mutating func addExposure(from begin: TimeInterval, to end: TimeInterval) {
-        spans.append(Span(begin: begin, end: end))
+        // Keep separate spans only when tracking really broke. A continuous
+        // minute now needs one span irrespective of the camera's frame rate.
+        if spans.last?.end == begin {
+            let lastIndex = spans.count - 1
+            spans[lastIndex].end = end
+        } else {
+            spans.append(Span(begin: begin, end: end))
+        }
         var cursor = begin
         while cursor < end {
-            let index = Int((cursor - startUptime) / 60)
+            let index = minuteIndex(at: cursor)
             let boundary = startUptime + TimeInterval((index + 1) * 60)
             let segmentEnd = min(end, boundary)
             buckets[index, default: Bucket()].validSeconds += segmentEnd - cursor

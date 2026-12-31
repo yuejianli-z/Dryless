@@ -19,7 +19,7 @@ struct ReadmeDemoFixture {
         let image = imagePath.flatMap(NSImage.init(contentsOfFile:))
 
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dryless-readme-demo-(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("dryless-readme-demo-\(UUID().uuidString)", isDirectory: true)
         let settingsStore = SettingsStore(fileURL: root.appendingPathComponent("config.json"))
         settingsStore.replace(
             AppSettings(
@@ -58,7 +58,7 @@ struct ReadmeDemoFixture {
                 sessionDuration: 1_938,
                 recentMinutes: recent,
                 microbreakActive: false,
-                microbreakPresenceSeconds: 1_938,
+                microbreakPresenceSeconds: 708,
                 microbreakRemainingSeconds: 0,
                 sessionEnded: false
             ),
@@ -87,9 +87,9 @@ struct ReadmeDemoFixture {
         let today = calendar.startOfDay(for: Date())
         for dayOffset in -29 ... -1 {
             guard let day = calendar.date(byAdding: .day, value: dayOffset, to: today) else { continue }
-            for sample in 0 ..< 8 {
+            for sample in 0 ..< (5 + abs(dayOffset * 7) % 17) {
                 let minute = calendar.date(byAdding: .minute, value: 9 * 60 + sample * 47, to: day) ?? day
-                let rate = 15 + ((abs(dayOffset) + sample * 3) % 7)
+                let rate = 10 + (abs(dayOffset * 7) % 14) + sample % 5
                 try? store.appendMinute(
                     MinuteBlinkRecord(
                         bucketStart: minute,

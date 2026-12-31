@@ -4,11 +4,22 @@ set -euo pipefail
 APP_NAME="DrylessMac"
 DISPLAY_NAME="Dryless"
 BUNDLE_ID="com.yuejianli.dryless.mac"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.3.0}"
+BUILD_VERSION="$VERSION"
 MIN_SYSTEM_VERSION="14.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE_DIR="$ROOT_DIR/release"
+if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
+  DISPLAY_NAME="Dryless Preview"
+  BUNDLE_ID="$BUNDLE_ID.preview"
+  BUILD_VERSION="300.7"
+  if [[ -z "${DRYLESS_OUTPUT_DIR:-}" ]]; then
+    mkdir -p "$ROOT_DIR/dist"
+    RELEASE_DIR="$(mktemp -d "$ROOT_DIR/dist/preview.XXXXXX")"
+  fi
+fi
+RELEASE_DIR="${DRYLESS_OUTPUT_DIR:-$RELEASE_DIR}"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dryless-release.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 APP_BUNDLE="$WORK_DIR/$DISPLAY_NAME.app"
@@ -19,12 +30,13 @@ OUTPUT_APP="$RELEASE_DIR/$DISPLAY_NAME.app"
 
 cd "$ROOT_DIR"
 
-pkill -x "$APP_NAME" >/dev/null 2>&1 || true
-rm -rf .build "$OUTPUT_APP"
 mkdir -p "$RELEASE_DIR"
-
-swift build -c release --product "$APP_NAME"
-BUILD_DIR="$(swift build -c release --show-bin-path)"
+if [[ -e "$OUTPUT_APP" ]]; then
+  echo "Output already exists. Move it aside before packaging." >&2
+  exit 1
+fi
+swift build --scratch-path "$WORK_DIR/build" -c release --product "$APP_NAME"
+BUILD_DIR="$(swift build --scratch-path "$WORK_DIR/build" -c release --show-bin-path)"
 BUILD_BINARY="$BUILD_DIR/$APP_NAME"
 RESOURCE_BUNDLE="$BUILD_DIR/DrylessMac_DrylessMac.bundle"
 
@@ -42,7 +54,7 @@ cp -X "$BUILD_BINARY" "$APP_MACOS/$APP_NAME"
 cp -RX "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
 
 ICON_SOURCE="$ROOT_DIR/Sources/DrylessMac/Resources/Icons/desktop-eye-sage.ico"
-ICONSET_DIR="$RELEASE_DIR/Dryless.iconset"
+ICONSET_DIR="$WORK_DIR/Dryless.iconset"
 mkdir -p "$ICONSET_DIR"
 sips -s format png -z 16 16 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
 sips -s format png -z 32 32 "$ICON_SOURCE" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null
@@ -75,7 +87,7 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>$VERSION</string>
   <key>CFBundleVersion</key>
-  <string>$VERSION</string>
+  <string>$BUILD_VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
   <key>NSPrincipalClass</key>

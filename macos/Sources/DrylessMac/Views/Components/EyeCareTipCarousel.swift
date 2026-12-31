@@ -17,14 +17,14 @@ struct EyeCareTipCarousel: View {
         if language == .zh {
             return [
                 ("eye", "自然轻眨", "轻轻眨几次，让泪膜重新铺开。", BrandPalette.sage),
-                ("mountain.2", "看向远处", "每 20 分钟看向约 6 米外，持续 20 秒。", .blue),
-                ("moon", "闭眼放松", "完整闭眼 10 秒，让眼睛短暂休息。", .orange)
+                ("mountain.2", "看向远处", "每 20 分钟看向约 6 米外，持续 20 秒。", BrandPalette.accent),
+                ("moon", "闭眼放松", "完整闭眼 10 秒，让眼睛短暂休息。", BrandPalette.accent)
             ]
         }
         return [
             ("eye", "Blink gently", "Blink a few times to refresh the tear film.", BrandPalette.sage),
-            ("mountain.2", "Look into the distance", "Every 20 minutes, look about 6 m away for 20 seconds.", .blue),
-            ("moon", "Close and rest", "Close your eyes fully for 10 seconds.", .orange)
+            ("mountain.2", "Look into the distance", "Every 20 minutes, look about 6 m away for 20 seconds.", BrandPalette.accent),
+            ("moon", "Close and rest", "Close your eyes fully for 10 seconds.", BrandPalette.accent)
         ]
     }
 
@@ -59,7 +59,7 @@ struct EyeCareTipCarousel: View {
             HStack(spacing: 5) {
                 ForEach(tips.indices, id: \.self) { index in
                     Capsule()
-                        .fill(index == selection ? BrandPalette.sage : Color.secondary.opacity(0.22))
+                        .fill(index == selection ? BrandPalette.accent : Color.secondary.opacity(0.22))
                         .frame(width: index == selection ? 14 : 5, height: 5)
                 }
             }
@@ -67,7 +67,7 @@ struct EyeCareTipCarousel: View {
             .animation(.easeInOut(duration: 0.2), value: selection)
         }
         .padding(12)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .panelSurface(inset: true)
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)

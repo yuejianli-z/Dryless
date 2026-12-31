@@ -2,8 +2,79 @@ import AppKit
 import CoreImage
 import SwiftUI
 
+enum DrylessAppearance: String {
+    case system, light, dark
+
+    static let key = "dryless.windowAppearance"
+    static let initial: DrylessAppearance = Bundle.main.bundleIdentifier?.hasSuffix(".preview") == true ? .dark : .system
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 enum BrandPalette {
-    static let sage = Color(red: 0.42, green: 0.78, blue: 0.53)
+    // Resolve against each window's appearance, including the AppKit-hosted scroll views.
+    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    private static func rgb(_ value: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat((value >> 16) & 255) / 255,
+                green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: 1)
+    }
+
+    static let canvas = adaptive(light: .clear, dark: rgb(0x201E1C))
+    static let sidebar = adaptive(light: .clear, dark: rgb(0x1B1918))
+    static let card = Color(nsColor: rgb(0x2A2825))
+    static let inset = Color(nsColor: rgb(0x373431))
+    static let accent = adaptive(light: rgb(0x337759), dark: rgb(0xE9CBA8))
+    static let onAccent = adaptive(light: .white, dark: rgb(0x28211B))
+    static let sage = adaptive(light: rgb(0x337759), dark: rgb(0x9DCCB5))
+    // The video surface does not change appearance with the system.
+    static let cameraOverlay = Color(nsColor: rgb(0x75D8A6))
+    static let warning = adaptive(light: rgb(0xA85510), dark: rgb(0xE4BB83))
+    static let danger = adaptive(light: rgb(0xB03D38), dark: rgb(0xF1A096))
+
+    static func rate(_ value: Double) -> Color {
+        if value < 10 { return danger }
+        if value < 15 { return warning }
+        return sage
+    }
+}
+
+private struct PanelSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    let inset: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let material: Material = inset ? .thin : .regular
+        let surface = scheme == .dark
+            ? AnyShapeStyle(inset ? BrandPalette.inset : BrandPalette.card)
+            : AnyShapeStyle(material)
+        content
+            .background(surface, in: shape)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.secondary, lineWidth: 1)
+                }
+            }
+    }
+}
+
+extension View {
+    func panelSurface(inset: Bool = false) -> some View {
+        modifier(PanelSurface(inset: inset))
+    }
 }
 
 enum BrandEyeState {

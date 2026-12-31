@@ -21,14 +21,20 @@ final class AppController: ObservableObject {
 
     private let alerts = AlertService()
     private var engine: BlinkDetectionEngine
-    private var reminderScheduler = ReminderScheduler()
-    private var microbreakTracker = MicrobreakTracker()
+    private var cues = CuePolicy()
+    private var display = MonitorFilter()
+    private var watchdog: Task<Void, Never>?
+    private var lastFrame: TimeInterval = 0
     private var liveWindow: LiveBlinkWindow?
     private var sessionStartDate = Date()
     private var sessionStartUptime = ProcessInfo.processInfo.systemUptime
-    private var reminderAnchorUptime = ProcessInfo.processInfo.systemUptime
+    private var lastDisplayUptime: TimeInterval = 0
     private var previousCameraState: CameraState = .off
     private var hasStarted = false
+    private enum Interruption { case sleep, session, lock }
+    private var interruptions: Set<Interruption> = []
+    private var resumeAfterInterruption = false
+    private var lastHandled: TimeInterval?
     private var cancellables: Set<AnyCancellable> = []
 
     init(
@@ -43,10 +49,10 @@ final class AppController: ObservableObject {
         self.readmeDemo = readmeDemo
         self.engine = BlinkDetectionEngine(settings: settingsStore.settings, now: sessionStartDate)
 
-        camera.onMeasurement = { [weak self] measurement in
-            DispatchQueue.main.async {
-                self?.handle(measurement)
-            }
+        camera.onMeasurement = { [weak self] measurement, frameUptime in
+            // CameraService validates the generation again on the main queue.
+            self?.lastFrame = frameUptime
+            self?.handle(measurement, at: frameUptime)
         }
 
         settingsStore.$settings
@@ -102,10 +108,17 @@ final class AppController: ObservableObject {
         }
         if isPaused { return .paused }
         if snapshot.microbreakActive { return .microbreak }
-        if !snapshot.faceDetected { return .noFace }
-        if !snapshot.measurementValid { return .calibrating }
+        switch snapshot.eyeState {
+        case .absent:
+            if snapshot.presence == .person { return .person }
+            return snapshot.presence == .away ? .noFace : .checking
+        case .calibrating: return .calibrating
+        case .unknown: return .waiting
+        case .resting: return .resting
+        default: break
+        }
         if let level = snapshot.alertLevel { return .alert(level) }
-        return .monitoring
+        return snapshot.sideView ? .sideView : .monitoring
     }
 
     var menuBarEyeState: BrandEyeState {
@@ -122,13 +135,11 @@ final class AppController: ObservableObject {
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
-        observeSystemLifecycle()
-        if let readmeDemo {
-            snapshot = readmeDemo.snapshot
-            alertCounts = readmeDemo.alertCounts
-            camera.startReadmeDemo(settings: settingsStore.settings, image: readmeDemo.image)
+        if readmeDemo != nil {
+            startCamera()
             return
         }
+        observeSystemLifecycle()
         if settingsStore.settings.cameraEnabledOnLaunch {
             camera.start(settings: settingsStore.settings)
         }
@@ -146,12 +157,21 @@ final class AppController: ObservableObject {
     }
 
     func startCamera() {
-        guard camera.state.canStart else { return }
+        guard camera.state.canStart, interruptions.isEmpty else { return }
+        if let readmeDemo {
+            // Demo windows must never open the real camera, including after a toggle.
+            let settings = settingsStore.settings
+            camera.startReadmeDemo(settings: settings, image: settings.previewVisible ? readmeDemo.image : nil)
+            snapshot = readmeDemo.snapshot
+            alertCounts = readmeDemo.alertCounts
+            return
+        }
         _ = updateSettings { $0.cameraEnabledOnLaunch = true }
         camera.start(settings: settingsStore.settings)
     }
 
     func stopCamera() {
+        resumeAfterInterruption = false
         _ = updateSettings { $0.cameraEnabledOnLaunch = false }
         alerts.cancelAll()
         camera.stop()
@@ -161,11 +181,8 @@ final class AppController: ObservableObject {
     func togglePause() {
         guard camera.state == .running else { return }
         isPaused.toggle()
-        let now = ProcessInfo.processInfo.systemUptime
-        reminderScheduler.reset()
-        reminderAnchorUptime = now
-        microbreakTracker.reset(at: now)
-        engine.resetReminderClock()
+        cues = CuePolicy()
+        snapshot.noBlinkSeconds = nil
         alerts.cancelAll()
         snapshot.alertLevel = nil
         snapshot.microbreakActive = false
@@ -190,12 +207,20 @@ final class AppController: ObservableObject {
             try settingsStore.mutate(update)
             let current = settingsStore.settings
             if previous.alertDelaySeconds != current.alertDelaySeconds ||
-                previous.escalationIntervalSeconds != current.escalationIntervalSeconds {
-                reminderScheduler.reset()
-                reminderAnchorUptime = ProcessInfo.processInfo.systemUptime
+                previous.escalationIntervalSeconds != current.escalationIntervalSeconds ||
+                previous.blinkRatioThreshold != current.blinkRatioThreshold ||
+                previous.minClosedFrames != current.minClosedFrames ||
+                previous.minClosedMilliseconds != current.minClosedMilliseconds {
+                cues.resetReminder()
+                snapshot.alertLevel = nil
+                snapshot.noBlinkSeconds = nil
                 alerts.cancelAutomatic()
             }
-            if (previous.cameraWidth != current.cameraWidth || previous.cameraHeight != current.cameraHeight),
+            if let readmeDemo {
+                if previous.previewVisible != current.previewVisible, camera.state == .running {
+                    camera.startReadmeDemo(settings: current, image: current.previewVisible ? readmeDemo.image : nil)
+                }
+            } else if (previous.cameraWidth != current.cameraWidth || previous.cameraHeight != current.cameraHeight),
                 camera.state == .running {
                 camera.restart(settings: current)
             }
@@ -279,20 +304,43 @@ final class AppController: ObservableObject {
     private func beginSession() {
         sessionStartDate = Date()
         sessionStartUptime = ProcessInfo.processInfo.systemUptime
-        reminderAnchorUptime = sessionStartUptime
+        lastDisplayUptime = 0
+        cues = CuePolicy()
+        display = MonitorFilter()
+        lastFrame = sessionStartUptime
+        lastHandled = nil
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+                guard let self, self.camera.state == .running else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                let gap = now - self.lastFrame
+                if gap >= 3 { self.camera.disconnected(); return }
+                if gap > OpenEyeClock.maxGap {
+                    self.handle(EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0), at: now)
+                }
+            }
+        }
         let sessionID = UUID().uuidString
         engine.resetSession(at: sessionStartDate)
-        reminderScheduler.reset()
-        microbreakTracker.reset(at: sessionStartUptime)
         liveWindow = LiveBlinkWindow(startUptime: sessionStartUptime, startDate: sessionStartDate, sessionID: sessionID)
         alertCounts = Dictionary(uniqueKeysWithValues: AlertLevel.allCases.map { ($0, 0) })
         snapshot = .initial
     }
 
     private func endSession() {
-        reminderScheduler.reset()
-        microbreakTracker.reset()
+        watchdog?.cancel()
+        watchdog = nil
+        cues = CuePolicy()
+        for minute in liveWindow?.finish() ?? [] {
+            do { try historyStore.appendMinute(minute) } catch { historyError = error.localizedDescription }
+            snapshot.recentMinutes.append(minute)
+        }
         liveWindow = nil
+        snapshot.eyeState = .absent
+        snapshot.presence = .checking
+        snapshot.sideView = false
         snapshot.faceDetected = false
         snapshot.measurementValid = false
         snapshot.eyeRatio = nil
@@ -305,93 +353,83 @@ final class AppController: ObservableObject {
         snapshot.sessionEnded = snapshot.sessionDuration > 0
     }
 
-    private func handle(_ measurement: EyeMeasurement) {
-        guard camera.state == .running, var liveWindow else { return }
-        let nowDate = Date()
-        let nowUptime = ProcessInfo.processInfo.systemUptime
-        let wasValid = snapshot.measurementValid
+    private func handle(_ measurement: EyeMeasurement, at nowUptime: TimeInterval) {
+        guard camera.state == .running, nowUptime >= sessionStartUptime, liveWindow != nil else { return }
+        // Never play a delayed result after the watchdog has reported a gap.
+        if let lastHandled, nowUptime <= lastHandled { return }
+        lastHandled = nowUptime
+        // The frame's acquisition time is independent of Vision and main queue latency.
+        let nowDate = sessionStartDate.addingTimeInterval(nowUptime - sessionStartUptime)
         let result = engine.process(measurement, at: nowDate)
-
-        if result.blinked || result.measurementValid != wasValid {
-            reminderAnchorUptime = nowUptime
-            reminderScheduler.reset()
-            alerts.cancelAutomatic()
-        }
-
-        let live: LiveBlinkSnapshot
-        do {
-            live = try liveWindow.sample(at: nowUptime, valid: result.measurementValid, blinked: result.blinked)
-            self.liveWindow = liveWindow
-            for record in live.completedMinutes {
-                try historyStore.appendMinute(record)
-            }
-        } catch {
-            historyError = error.localizedDescription
-            self.liveWindow = LiveBlinkWindow(startUptime: nowUptime, startDate: nowDate, sessionID: UUID().uuidString)
-            return
-        }
-
-        var recent = snapshot.recentMinutes
-        recent.append(contentsOf: live.completedMinutes)
-        if recent.count > 60 { recent.removeFirst(recent.count - 60) }
-
-        let microbreak = microbreakTracker.update(
-            facePresent: result.measurementValid,
-            at: nowUptime,
-            paused: isPaused
-        )
-        if microbreak.started {
-            reminderScheduler.reset()
-            alerts.cancelAll()
-            _ = alerts.playMicrobreak(settings: settingsStore.settings)
-        }
-        if microbreak.ended {
-            reminderAnchorUptime = nowUptime
-            reminderScheduler.reset()
-        }
-
-        if isPaused, result.measurementValid {
-            reminderAnchorUptime = nowUptime
-        }
-
-        let reminderElapsed = result.measurementValid ? max(0, nowUptime - reminderAnchorUptime) : 0
-        let activeAlert = result.measurementValid && !isPaused && !microbreak.isActive
-            ? AlertLevel.level(forNoBlinkSeconds: reminderElapsed, settings: settingsStore.settings)
-            : nil
-        if let event = reminderScheduler.event(
-            elapsed: reminderElapsed,
-            trackingValid: result.measurementValid,
-            paused: isPaused,
-            microbreakActive: microbreak.isActive,
-            settings: settingsStore.settings
-        ) {
+        let cue = cues.sample(at: nowUptime, state: result.state, blinked: result.blinked,
+                              presence: measurement.presence, paused: isPaused, settings: settingsStore.settings)
+        let microbreak = cue.microbreak
+        if microbreak.started { alerts.cancelAll() }
+        else if cue.stopAutomatic { alerts.cancelAutomatic() }
+        if cue.playBreak { _ = alerts.playMicrobreak(settings: settingsStore.settings) }
+        if let event = cue.event {
             alertCounts[event, default: 0] += 1
             _ = alerts.playBlink(level: event, settings: settingsStore.settings)
         }
 
+        let live: LiveBlinkSnapshot
+        do {
+            guard let sample = try liveWindow?.sample(at: nowUptime, state: result.state, blinked: result.blinked) else {
+                return
+            }
+            live = sample
+        } catch {
+            historyError = error.localizedDescription
+            return
+        }
+        for record in live.completedMinutes {
+            do {
+                try historyStore.appendMinute(record)
+            } catch {
+                // A failed disk write must not clear the live rate or suppress alerts.
+                historyError = error.localizedDescription
+            }
+        }
+
+        display.update(at: nowUptime, state: result.state, rate: live.rate)
+        let shown = display.shown ?? result.state
+        let lateral = result.state == .open ? measurement.sideView : (shown.observed && snapshot.sideView)
+        let presence = shown == .absent ? measurement.presence : .face
+        let changed = result.blinked || shown != snapshot.eyeState || presence != snapshot.presence ||
+            lateral != snapshot.sideView || cue.level != snapshot.alertLevel ||
+            microbreak.isActive != snapshot.microbreakActive || !live.completedMinutes.isEmpty ||
+            display.rate != snapshot.blinkRate || (cue.elapsed == 0 && (snapshot.noBlinkSeconds ?? 0) > 0)
+        guard changed || nowUptime - lastDisplayUptime >= 0.1 else { return }
+        lastDisplayUptime = nowUptime
+        var recent = snapshot.recentMinutes
+        if !live.completedMinutes.isEmpty {
+            recent.append(contentsOf: live.completedMinutes)
+            if recent.count > 60 { recent.removeFirst(recent.count - 60) }
+        }
         snapshot = SessionSnapshot(
-            faceDetected: result.faceDetected,
-            measurementValid: result.measurementValid,
-            eyeOpen: result.eyeOpen,
+            eyeState: shown, presence: presence, sideView: lateral,
+            faceDetected: shown != .absent,
+            measurementValid: shown.observed || shown == .resting,
+            eyeOpen: shown == .open,
             eyeRatio: result.ratio,
-            blinkRate: result.measurementValid ? live.rate : nil,
+            blinkRate: display.rate,
             rollingValidSeconds: live.validSeconds,
             rollingBlinks: live.blinks,
-            noBlinkSeconds: result.measurementValid ? reminderElapsed : nil,
+            noBlinkSeconds: shown.observed && !isPaused && !microbreak.isActive ? cue.elapsed : nil,
             totalBlinks: result.totalBlinks,
-            alertLevel: activeAlert,
+            alertLevel: cue.level,
             sessionDuration: max(0, nowUptime - sessionStartUptime),
             recentMinutes: recent,
             microbreakActive: microbreak.isActive,
-            microbreakPresenceSeconds: microbreak.presenceSeconds,
-            microbreakRemainingSeconds: microbreak.remainingSeconds,
+            microbreakPresenceSeconds: floor(microbreak.presenceSeconds),
+            microbreakRemainingSeconds: ceil(microbreak.remainingSeconds),
             sessionEnded: false
         )
     }
 
     private func cameraStateDidChange(_ state: CameraState) {
         defer { previousCameraState = state }
-        if state == .running, previousCameraState != .running {
+        if state == .running, previousCameraState != .running, readmeDemo == nil {
             beginSession()
         } else if state != .running, previousCameraState == .running {
             alerts.cancelAll()
@@ -401,23 +439,35 @@ final class AppController: ObservableObject {
 
     private func observeSystemLifecycle() {
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .merge(with: workspaceCenter.publisher(for: NSWorkspace.sessionDidResignActiveNotification))
-            .sink { [weak self] _ in
-                guard let self, self.settingsStore.settings.cameraEnabledOnLaunch else { return }
-                self.alerts.cancelAll()
-                self.camera.suspend()
-                self.endSession()
-            }
-            .store(in: &cancellables)
-
-        workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .merge(with: workspaceCenter.publisher(for: NSWorkspace.sessionDidBecomeActiveNotification))
-            .sink { [weak self] _ in
-                guard let self, self.settingsStore.settings.cameraEnabledOnLaunch else { return }
-                self.camera.start(settings: self.settingsStore.settings)
-            }
-            .store(in: &cancellables)
+        // Sleep, fast user switching and screen lock can overlap. A wake event
+        // alone must not resume the camera while the session is still locked.
+        func observe(_ center: NotificationCenter, _ begin: Notification.Name, _ end: Notification.Name,
+                     _ reason: Interruption) {
+            center.publisher(for: begin).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, self.interruptions.insert(reason).inserted,
+                          self.interruptions.count == 1, self.cameraIsOnOrStarting else { return }
+                    self.resumeAfterInterruption = true
+                    self.alerts.cancelAll()
+                    self.camera.suspend()
+                    self.endSession()
+                }
+                .store(in: &cancellables)
+            center.publisher(for: end).receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, self.interruptions.remove(reason) != nil, self.interruptions.isEmpty,
+                          self.resumeAfterInterruption else { return }
+                    self.resumeAfterInterruption = false
+                    guard self.settingsStore.settings.cameraEnabledOnLaunch else { return }
+                    self.camera.start(settings: self.settingsStore.settings)
+                }
+                .store(in: &cancellables)
+        }
+        observe(workspaceCenter, NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification, .sleep)
+        observe(workspaceCenter, NSWorkspace.sessionDidResignActiveNotification,
+                NSWorkspace.sessionDidBecomeActiveNotification, .session)
+        observe(DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"),
+                Notification.Name("com.apple.screenIsUnlocked"), .lock)
 
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.shutdown() }

@@ -11,13 +11,16 @@ enum PrimaryAppState: Equatable {
     case cameraError
     case paused
     case microbreak
-    case noFace
+    case noFace, checking, person, waiting, resting, sideView
     case calibrating
     case alert(AlertLevel)
     case monitoring
 }
 
 struct SessionSnapshot: Equatable {
+    var eyeState: EyeState = .open
+    var presence: Presence = .face
+    var sideView = false
     var faceDetected: Bool
     var measurementValid: Bool
     var eyeOpen: Bool
@@ -36,6 +39,7 @@ struct SessionSnapshot: Equatable {
     var sessionEnded: Bool
 
     static let initial = SessionSnapshot(
+        eyeState: .absent, presence: .checking,
         faceDetected: false,
         measurementValid: false,
         eyeOpen: true,

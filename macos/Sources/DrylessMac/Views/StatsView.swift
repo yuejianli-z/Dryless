@@ -3,6 +3,7 @@ import SwiftUI
 
 struct StatsView: View {
     @ObservedObject var controller: AppController
+    @Binding var eligibleReport: UUID?
 
     @State private var range: StatsRange = .last30Days
     @State private var requestedGrain: HistoryGrain = .automatic
@@ -20,6 +21,8 @@ struct StatsView: View {
                 detailGrid
             }
             .padding(16)
+            .tint(BrandPalette.accent)
+            .environment(\.locale, L10n.locale(controller.language))
             .frame(maxWidth: 1180, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .top)
         }
@@ -27,6 +30,7 @@ struct StatsView: View {
             applyRange(range)
             reload()
         }
+        .onDisappear { eligibleReport = nil }
         .onChange(of: range) { _, newValue in
             applyRange(newValue)
             reload()
@@ -34,7 +38,8 @@ struct StatsView: View {
         .onChange(of: requestedGrain) { _, _ in reload() }
         .onChange(of: startDate) { _, _ in if range == .custom { reload() } }
         .onChange(of: endDate) { _, _ in if range == .custom { reload() } }
-        .onChange(of: controller.snapshot.recentMinutes.count) { _, _ in reload() }
+        // The rolling history is capped at 60 records. Its count then stops changing.
+        .onChange(of: controller.snapshot.recentMinutes.last?.bucketStart) { _, _ in reload() }
     }
 
     private var rangeControls: some View {
@@ -65,7 +70,7 @@ struct StatsView: View {
                 } label: {
                     Label(L10n.text("export_csv", controller.language), systemImage: "square.and.arrow.up")
                 }
-                .disabled((report?.summary.recordedMinutes ?? 0) == 0)
+                .disabled((report?.summary.recordedMinutes ?? 0) + (report?.missingRecords ?? 0) == 0)
             }
 
             if range == .custom {
@@ -84,7 +89,7 @@ struct StatsView: View {
             if let error = controller.historyError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(BrandPalette.danger)
             }
         }
     }
@@ -108,21 +113,21 @@ struct StatsView: View {
                 unit: "",
                 systemImage: "eye",
                 brandEyeState: controller.menuBarEyeState,
-                tint: .green
+                tint: .primary
             )
             StatusTile(
-                title: copy(zh: "有效分钟", en: "Recorded minutes"),
-                value: "\(summary.recordedMinutes)",
+                title: copy(zh: "记录时长", en: "Recorded time"),
+                value: Formatters.rate(summary.durationMinutes),
                 unit: copy(zh: "分钟", en: "min"),
                 systemImage: "clock",
-                tint: .blue
+                tint: .primary
             )
             StatusTile(
                 title: copy(zh: "记录天数", en: "Recorded days"),
                 value: "\(summary.recordedDays)",
                 unit: copy(zh: "天", en: "days"),
                 systemImage: "calendar",
-                tint: .orange
+                tint: .primary
             )
         }
         .frame(height: 102)
@@ -143,8 +148,17 @@ struct StatsView: View {
                 }
             }
 
-            HistoryTrendChart(periods: report?.periods ?? [], language: controller.language)
-                .frame(height: 250)
+            HistoryTrendChart(periods: report?.periods ?? [], language: controller.language,
+                              average: report?.summary.averageRate) { period in
+                guard let grain = report?.grain, grain != .hour else { return }
+                startDate = period.start
+                endDate = period.end.addingTimeInterval(-1)
+                range = .custom
+                requestedGrain = grain == .day ? .hour : .day
+                reload()
+            }
+            .equatable()
+            .frame(height: 232)
         }
     }
 
@@ -153,8 +167,8 @@ struct StatsView: View {
             AppCard(spacing: 12, fillsHeight: true) {
                 HStack(alignment: .top, spacing: 12) {
                     SectionHeader(
-                        title: copy(zh: "当前会话分钟", en: "Current session minutes"),
-                        subtitle: copy(zh: "有效分钟保留真实 0；缺失分钟单独标记", en: "True zero is retained; missing minutes stay distinct")
+                        title: copy(zh: "本次记录", en: "This session"),
+                        subtitle: copy(zh: "灰色表示缺测", en: "Gray means missing")
                     )
                     Spacer()
                     Picker(copy(zh: "窗口", en: "Window"), selection: $sessionWindow) {
@@ -166,8 +180,13 @@ struct StatsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 210)
                 }
-                MinuteStripChart(records: recentRecords, language: controller.language)
-                    .frame(height: 126)
+                MinuteStripChart(
+                    records: recentRecords,
+                    language: controller.language,
+                    slotCount: sessionWindow.count(for: controller.snapshot.recentMinutes.count)
+                )
+                .equatable()
+                .frame(height: 126)
                 HStack {
                     Label(copy(zh: "有效 \(validRecentMinutes)", en: "Valid \(validRecentMinutes)"), systemImage: "checkmark.circle")
                     Spacer()
@@ -186,7 +205,7 @@ struct StatsView: View {
                 ForEach(AlertLevel.allCases) { level in
                     HStack(spacing: 10) {
                         Image(systemName: level.systemImage)
-                            .foregroundStyle(level == .strong ? .orange : .secondary)
+                            .foregroundStyle(level == .strong ? BrandPalette.warning : .secondary)
                             .frame(width: 20)
                         Text(level.description(for: controller.language))
                             .font(.subheadline)
@@ -206,12 +225,13 @@ struct StatsView: View {
 
     private var trendSubtitle: String {
         guard let report else { return L10n.text("stats_empty", controller.language) }
-        let start = report.startDate.formatted(.dateTime.year().month().day())
-        let end = report.endDate.formatted(.dateTime.year().month().day())
+        let dateStyle = Date.FormatStyle().year().month().day().locale(L10n.locale(controller.language))
+        let start = report.startDate.formatted(dateStyle)
+        let end = report.endDate.formatted(dateStyle)
         let missing = report.missingRecords
         return copy(
-            zh: "\(start) – \(end) · \(missing) 个明确缺失分钟",
-            en: "\(start) – \(end) · \(missing) explicitly missing minutes"
+            zh: "\(start) – \(end) · \(missing) 分钟缺测",
+            en: "\(start) – \(end) · \(missing) missing minutes"
         )
     }
 
@@ -253,6 +273,8 @@ struct StatsView: View {
 
     private func reload() {
         report = controller.historyReport(from: startDate, through: endDate, grain: requestedGrain)
+        // A newly selected report starts a fresh dwell, and partial minutes don't count as full ones.
+        eligibleReport = (report?.summary.validSeconds ?? 0) >= 20 * 60 ? UUID() : nil
     }
 
     private func grainTitle(_ grain: HistoryGrain) -> String {
@@ -297,7 +319,7 @@ private enum StatsRange: String, CaseIterable, Identifiable {
     }
 }
 
-private enum SessionWindow: String, CaseIterable, Identifiable {
+enum SessionWindow: String, CaseIterable, Identifiable {
     case automatic
     case fifteen
     case thirty
