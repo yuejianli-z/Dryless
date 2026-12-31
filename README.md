@@ -25,6 +25,16 @@ macOS. The latest published version is **v0.2.0**.
   your Mac, then open [`macos/release/Dryless.app`](macos/release/Dryless.app)
   in Finder. Keep the app bundle intact. This copy is **v0.2.0**.
 
+## Updates
+
+If you use v0.2.0, install v0.3.0 manually once it is published. Starting with
+v0.3.0, standard builds check GitHub automatically at most once every 24 hours.
+In **Settings → Software updates** (under **General** on Windows), you can
+turn off automatic checks, check manually or skip a version.
+
+Dryless offers an update only when GitHub lists a matching package for your
+platform. You choose when to open the release page and download it.
+
 ## Get started
 
 1. Open **Monitor** and turn on the camera. Allow camera access if prompted.

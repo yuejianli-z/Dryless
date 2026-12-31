@@ -59,7 +59,7 @@ python3 script/eyeblink8.py "$DATASET" --app "$app" --output "$out/mac.json" --w
 
 ## Version checks and demo
 
-Standard versioned builds can check the [official latest release](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) at most once per 24 hours automatically while the app window is active. Settings lets you opt out or check manually. Previews check only on request. The check accepts stable version tags and matching project links. It sends no camera input or history. Opening the release page is a user action. Dryless never downloads or installs an update.
+Standard versioned builds can check the [official latest release](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) at most once per 24 hours automatically while the app window is active. Settings lets you opt out or check manually. Previews check only on request. The check requires a stable version tag, a matching project link and a nonempty, uploaded `Dryless-X.Y.Z-macOS-arm64.zip` with the corresponding GitHub download URL before offering an update. It sends no camera input or history. Opening the release page is a user action. Dryless never downloads or installs an update.
 
 For documentation, launch the preview executable with `--readme-demo`, `--readme-demo-language zh` or `en`, and `--readme-demo-image` followed by the path to the [credited portrait](../docs/readme-assets/README.md). Set `DRYLESS_DEMO_PAGE` to `monitor`, `stats` or `settings`. This mode uses a temporary history and a fixed overlay, disables camera acquisition and update checks, and keeps the portrait outside the app.
 

@@ -15,11 +15,19 @@ from PyQt6.QtWidgets import QApplication
 import update_check as uc
 
 
+def installer(version="0.3.1", extension="exe", **changes):
+    name = f"Dryless-{version}-Windows-x64.{extension}"
+    return dict({
+        "name": name, "state": "uploaded", "size": 314159,
+        "browser_download_url": f"https://github.com/yuejianli-z/Dryless/releases/download/v{version}/{name}",
+    }, **changes)
+
+
 def release(version="0.3.1", **changes):
     return json.dumps(dict({
         "tag_name": "v" + version,
         "html_url": "https://github.com/yuejianli-z/Dryless/releases/tag/v" + version,
-        "draft": False, "prerelease": False,
+        "draft": False, "prerelease": False, "assets": [installer(version)],
     }, **changes)).encode()
 
 
@@ -47,6 +55,43 @@ class ReleaseTests(unittest.TestCase):
                 result = uc._parse_release(release(version), local, True)
                 self.assertEqual(result.status, status)
                 self.assertEqual(result.url, uc._RELEASE_PREFIX + version if status == "available" else "")
+
+    def test_only_a_matching_uploaded_windows_installer_enables_the_release_page(self):
+        for extension in ("exe", "msi"):
+            assets = [None, installer(size=0), installer(extension=extension)]
+            result = uc._parse_release(release(assets=assets), "0.3.0", True)
+            self.assertEqual(result, uc.UpdateResult("available", True, "0.3.1", uc._RELEASE_PREFIX + "0.3.1"))
+
+    def test_missing_incomplete_or_unexpected_installer_does_not_offer_a_link(self):
+        missing = json.loads(release())
+        del missing["assets"]
+        valid = installer()
+        url = valid["browser_download_url"]
+        mac = "Dryless-0.3.1-macOS-arm64.zip"
+        invalid = [
+            None, 1, [], {}, valid, [None, False, "wrong"], [installer("0.3.2")],
+            [installer(name=mac, browser_download_url=url.rsplit("/", 1)[0] + "/" + mac)],
+            [installer(extension="zip")], [installer(state="starter")],
+            [installer(name=valid["name"].replace("x64", "arm64"))],
+        ]
+        invalid += [[{k: v for k, v in valid.items() if k != key}] for key in valid]
+        invalid += [[installer(size=value)] for value in (None, True, False, 0, -1, 1.5, "100")]
+        invalid += [[installer(browser_download_url=value)] for value in (
+            url.replace("https:", "http:"), url.replace("github.com", "example.org"),
+            url.replace("yuejianli-z", "other"), url.replace("/v0.3.1/", "/v0.3.2/"),
+            url.replace(".exe", ".msi"), url + "?download=1", url + "#fragment")]
+        for body in [json.dumps(missing).encode()] + [release(assets=value) for value in invalid]:
+            with self.subTest(body=body):
+                result = uc._parse_release(body, "0.3.0", True)
+                self.assertEqual(result.status, "no_package")
+                self.assertFalse(result.url)
+
+    def test_package_requirement_only_applies_to_an_upgrade(self):
+        for remote in ("0.2.0", "0.3.0"):
+            self.assertEqual(uc._parse_release(release(remote, assets=[]), "0.3.0", True).status, "current")
+        preview = "0.3.0-preview.6"
+        self.assertEqual(uc._parse_release(release("0.3.0", assets=[]), preview, True).status, "no_package")
+        self.assertEqual(uc._parse_release(release("0.3.0"), preview, True).status, "available")
 
     def test_strict_repository_tag_and_metadata(self):
         malformed = [b"null", b"{}", b"[]", b"{", b"\xff", release(draft=True),
@@ -158,6 +203,22 @@ class CheckerTests(unittest.TestCase):
         self.assertTrue(checker.check(manual=True))
         self.wait(checker)
         self.assertEqual(self.results.pop().version, "0.3.2")
+
+    def test_missing_package_is_quiet_on_schedule_and_manual_retry_can_find_it(self):
+        checker = self.checker()
+        self.fetch.return_value = release(assets=[])
+        self.assertTrue(checker.check())
+        self.wait(checker)
+        self.assertFalse(self.results)
+        self.assertFalse(checker.check())
+        self.assertTrue(checker.check(manual=True))
+        self.wait(checker)
+        result = self.results.pop()
+        self.assertEqual((result.status, result.manual, result.url), ("no_package", True, ""))
+        self.fetch.return_value = release(assets=[installer(extension="msi")])
+        self.assertTrue(checker.check(manual=True))
+        self.wait(checker)
+        self.assertEqual(self.results.pop().status, "available")
 
     def test_failed_request_is_quiet_and_retried_only_on_demand(self):
         checker = self.checker()

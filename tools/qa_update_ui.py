@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
-out = root / 'qa-output' / 'updates'
+out = Path(os.environ.get('DRYLESS_QA_OUTPUT', root / 'qa-output')) / 'updates'
 out.mkdir(exist_ok=True, parents=True)
 sys.path.insert(0, str(root))
 profile = tempfile.TemporaryDirectory()
@@ -30,6 +30,25 @@ def check(name, condition):
     assert condition, name
     checks.append(name)
 
+def metadata(version, extension=None):
+    base = 'https://github.com/yuejianli-z/Dryless/releases'
+    assets = []
+    if extension:
+        name = f'Dryless-{version}-Windows-x64.{extension}'
+        assets.append(dict(name=name, state='uploaded', size=1234,
+                           browser_download_url=f'{base}/download/v{version}/{name}'))
+    return json.dumps(dict(tag_name='v' + version, draft=False, prerelease=False,
+                           html_url=f'{base}/tag/v{version}', assets=assets)).encode()
+
+
+def wait_for_check():
+    for _ in range(200):
+        QTest.qWait(5)
+        if not row.checker.busy:
+            return
+    raise AssertionError('Update check did not complete')
+
+
 w = ui.DrylessApp(start_worker=False)
 w.resize(1100,700)
 w.show()
@@ -45,14 +64,11 @@ try:
     else:
         check('Automatic checks enabled by default', row.checker.enabled and
               row._auto.isVisible() and row._auto.isChecked())
-    with patch('update_check._fetch_release', return_value=json.dumps(dict(tag_name='v0.3.1',
-               draft=False,prerelease=False,html_url=url)).encode()) as http, patch(
+    with patch('update_check._fetch_release', return_value=metadata('0.3.1', 'exe')) as http, patch(
                'widgets.update_row.QDesktopServices.openUrl',return_value=True) as browser:
         row.action.click()
         check('One request', not row.action.isEnabled() and browser.call_count==0)
-        for i in range(200):
-            QTest.qWait(5)
-            if row.release: break
+        wait_for_check()
         check('New release badge', nav._has_update and row.skip.isVisible() and http.call_count==1)
         row.action.click()
         check('Exact URL',browser.call_count==1 and browser.call_args[0][0].toString()==url)
@@ -73,6 +89,36 @@ try:
                 check(key+' image', w.grab().save(str(out/(key+'-update.png'))))
         row.skip.click()
         check('Dismiss badge',not nav._has_update and not row.skip.isVisible() and row.action.isEnabled())
+        http.return_value = metadata('0.3.2')
+        row.action.click()
+        wait_for_check()
+        check('No package has no link', not nav._has_update and not row.release and
+              not row.skip.isVisible() and row.action.isEnabled())
+        for language, expected in [('zh', '暂无适用于 Windows 的安装包。'),
+                                   ('en', 'No Windows installer is available yet.')]:
+            config.LANGUAGE = language
+            w._on_language_changed()
+            app.processEvents()
+            check(language + ' no package', row.detail.text() == expected)
+            check(language + ' no package fits', row.detail.fontMetrics().horizontalAdvance(expected)
+                  <= row.detail.width())
+        http.return_value = metadata('0.3.2', 'msi')
+        row.action.click()
+        wait_for_check()
+        check('MSI retry restores badge', nav._has_update and row.release.version == '0.3.2')
+        if not row.checker.preview:
+            for version, extension in [('0.3.3', 'exe'), ('0.3.4', None)]:
+                http.return_value = metadata(version, extension)
+                with patch('update_check.time.time', return_value=row.checker._last + 86400):
+                    check('Next daily check ' + version, row.checker.check())
+                    wait_for_check()
+                if extension:
+                    check('New notification replaces stale badge', row.release.version == version)
+                else:
+                    check('No package clears old badge silently', not nav._has_update and
+                          row.release is None and row._state == 'idle' and not row.skip.isVisible())
+        else:
+            row.skip.click()
         row._receive(UpdateResult('current',True))
         check('No upgrade',row._state=='current' and row.release is None)
         row._receive(UpdateResult('error',True))

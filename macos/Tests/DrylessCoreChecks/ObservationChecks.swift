@@ -240,4 +240,36 @@ func checkReleasePolicy() throws {
     try expect(GitHubRelease.delay(now: 86400, lastAttempt: 1) == 1 &&
                GitHubRelease.delay(now: 86401, lastAttempt: 1) == 0 &&
                GitHubRelease.delay(now: 100, lastAttempt: 200) > 0, "24 hour reservation survives clock rollback")
+
+    func checkAssets(_ assets: Any?, local: String = "0.3.0", stable: Bool = true) -> GitHubRelease.Availability? {
+        var fields: [String: Any] = ["tag_name": "v0.3.1", "html_url": url, "draft": false, "prerelease": false]
+        fields["assets"] = assets
+        guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
+        return try? GitHubRelease.availability(data, localVersion: local, stable: stable)
+    }
+    let filename = "Dryless-0.3.1-macOS-arm64.zip"
+    let download = "https://github.com/yuejianli-z/Dryless/releases/download/v0.3.1/" + filename
+    let mac: [String: Any] = ["name": filename, "state": "uploaded", "size": 1024, "browser_download_url": download]
+    try expect(checkAssets(nil) == .missingPackage, "A newer tag without Mac assets must not prompt")
+    try expect(checkAssets(nil, local: "0.3.1") == .current && checkAssets([], local: "0.4.0") == .current,
+               "Already current or newer installs need no Mac package")
+    try expect(checkAssets([mac]) == .available("0.3.1") &&
+               checkAssets([mac], local: "0.3.1", stable: false) == .available("0.3.1"),
+               "A complete Mac package is available to older installs and same-version previews")
+    try expect(checkAssets([], local: "0.3.1", stable: false) == .missingPackage, "Preview needs a Mac package too")
+    let invalidFields: [(String, Any)] = [
+        ("name", "Dryless-0.3.1-Windows-x64.exe"), ("state", "starter"),
+        ("size", 0), ("size", -1), ("size", true), ("size", "1024"), ("size", 1.5),
+        ("browser_download_url", download + "?redirect"),
+        ("browser_download_url", download.replacingOccurrences(of: "github.com", with: "example.org")),
+        ("browser_download_url", download.replacingOccurrences(of: "/v0.3.1/", with: "/v0.3.0/"))
+    ]
+    for (key, value) in invalidFields {
+        var invalid = mac
+        invalid[key] = value
+        try expect(checkAssets([invalid]) == .missingPackage, "Reject invalid Mac asset \(key): \(value)")
+    }
+    try expect(checkAssets([[:]]) == .missingPackage && checkAssets("invalid") == .missingPackage,
+               "Malformed assets cannot offer an update")
+    try expect(checkAssets([NSNull(), [:], mac]) == .available("0.3.1"), "Skip unrelated incomplete assets")
 }

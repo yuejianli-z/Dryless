@@ -19,6 +19,7 @@ class UpdateRow(QWidget):
         super().__init__(parent)
         self.checker = UpdateChecker(self)
         self.checker.finished.connect(self._receive)
+        self.checker.clearAvailable.connect(self._clear_available)
         self.release = None
         self._state = 'idle'
         self._auto = toggle
@@ -89,17 +90,23 @@ class UpdateRow(QWidget):
             self._state = 'available'
             self.availabilityChanged.emit(True)
         elif result.manual:
-            self._state = result.status
+            self._clear_available(result.status)
+            return
+        self.retranslate()
+
+    def _clear_available(self, state='idle'):
+        if self.release:
+            self.release = None
+            self.availabilityChanged.emit(False)
+        self._state = state
         self.retranslate()
 
     def _skip(self):
         if self.release and self.checker.skip(self.release.version):
-            self.release = None
-            self._state = 'skipped'
-            self.availabilityChanged.emit(False)
+            self._clear_available('skipped')
         else:
             self._state = 'save_error'
-        self.retranslate()
+            self.retranslate()
 
     def retranslate(self):
         self.policy.setText(_copy('自动检查', 'Check daily'))
@@ -116,6 +123,7 @@ class UpdateRow(QWidget):
         status = {
             'busy': _copy('正在查询 GitHub…', 'Checking GitHub…'),
             'error': _copy('暂时无法连接 GitHub，请稍后重试。', 'Could not check GitHub. Try again later.'),
+            'no_package': _copy('暂无适用于 Windows 的安装包。', 'No Windows installer is available yet.'),
             'current': _copy('暂无更新的正式版。', 'No newer stable release.'),
             'skipped': _copy('已跳过，可随时手动检查。', 'Skipped. You can still check manually.'),
             'browser_error': _copy('未能打开浏览器，请重试。', 'Could not open browser. Please retry.'),

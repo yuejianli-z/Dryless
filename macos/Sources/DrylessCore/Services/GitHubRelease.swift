@@ -38,4 +38,33 @@ public struct GitHubRelease: Decodable {
         else { throw URLError(.badServerResponse) }
         return number
     }
+
+    public enum Availability: Equatable {
+        case current, missingPackage, available(String)
+    }
+
+    public static func availability(_ data: Data, localVersion: String, stable: Bool) throws -> Availability {
+        let number = try validatedVersion(data)
+        guard let local = version(localVersion), let remote = version(number) else {
+            throw URLError(.badServerResponse)
+        }
+        guard local.lexicographicallyPrecedes(remote) || (remote == local && !stable) else {
+            return .current
+        }
+
+        // A release can be published while only the other platform's files are ready.
+        let name = "Dryless-\(number)-macOS-arm64.zip"
+        let url = "https://github.com/yuejianli-z/Dryless/releases/download/v\(number)/\(name)"
+        let release = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let assets = release?["assets"] as? [Any] ?? []
+        let ready = assets.contains { item in
+            guard let asset = item as? [String: Any],
+                  asset["name"] as? String == name, asset["state"] as? String == "uploaded",
+                  asset["browser_download_url"] as? String == url,
+                  let size = asset["size"] as? NSNumber, CFGetTypeID(size) == CFNumberGetTypeID()
+            else { return false }
+            return !CFNumberIsFloatType(size) && size.int64Value > 0
+        }
+        return ready ? .available(number) : .missingPackage
+    }
 }

@@ -37,6 +37,21 @@ def _version(value):
     raise ValueError("Expected a stable release number")
 
 
+def _has_windows_package(assets, version):
+    if not isinstance(assets, list):
+        return False
+    names = (f"Dryless-{version}-Windows-x64.exe", f"Dryless-{version}-Windows-x64.msi")
+    prefix = f"https://github.com/yuejianli-z/Dryless/releases/download/v{version}/"
+    for asset in assets:
+        if not isinstance(asset, dict) or asset.get("state") != "uploaded":
+            continue
+        name, size = asset.get("name"), asset.get("size")
+        if (name in names and type(size) is int and size > 0
+                and asset.get("browser_download_url") == prefix + name):
+            return True
+    return False
+
+
 def _parse_release(body, local, manual):
     if len(body) > _MAX_BYTES:
         raise ValueError("Oversized release data")
@@ -54,6 +69,9 @@ def _parse_release(body, local, manual):
     base, preview, _ = local.partition("-")
     current = _version(base)
     if remote > current or (remote == current and preview):
+        # Validate the manifest only. The app never requests an installer.
+        if not _has_windows_package(item.get("assets"), version):
+            return UpdateResult("no_package", manual)
         return UpdateResult("available", manual, version, url)
     return UpdateResult("current", manual, version)
 
@@ -112,6 +130,7 @@ class UpdateChecker(QObject):
     """Call check() from the GUI thread. Only finished delivers a user-visible result."""
 
     finished = pyqtSignal(object)
+    clearAvailable = pyqtSignal()
     _completed = pyqtSignal(object, object)
 
     def __init__(self, parent=None, *, version=VERSION, data_dir=None):
@@ -241,6 +260,9 @@ class UpdateChecker(QObject):
         self._cancel()
         if result.manual or (self.enabled and result.status == "available" and result.version != self._skipped):
             self.finished.emit(result)
+        elif self.enabled and result.status != "error":
+            # A valid reply can supersede an older badge even without a new offer.
+            self.clearAvailable.emit()
 
     def _cancel(self):
         self._timer.stop()

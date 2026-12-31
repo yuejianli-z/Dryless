@@ -8,7 +8,7 @@ import DrylessCore
 final class ReleaseCheck: ObservableObject {
     static let shared = ReleaseCheck()
 
-    enum Status: Equatable { case idle, checking, current, failed, skipped, browserError }
+    enum Status: Equatable { case idle, checking, current, missingPackage, failed, skipped, browserError }
     @Published private(set) var status: Status = .idle
     @Published private(set) var available: String?
     @Published private(set) var automatic: Bool
@@ -92,23 +92,29 @@ final class ReleaseCheck: ObservableObject {
         }
         if manual { status = .checking }
         request = Task {
-            let result = try? await GitHubRelease.latest()
+            let result = try? await GitHubRelease.latest(localVersion: localVersion, stable: stableBuild)
             // A cancelled request may finish after a new manual one has started.
             guard !Task.isCancelled else { return }
             request = nil
-            guard let result, let local = GitHubRelease.version(localVersion),
-                  let remote = GitHubRelease.version(result) else {
-                if manual { status = .failed }
+            guard let result else {
+                if manual {
+                    available = nil
+                    status = .failed
+                }
                 return
             }
-            if local.lexicographicallyPrecedes(remote) || (remote == local && !stableBuild) {
-                if manual || result != defaults.string(forKey: Key.skipped) {
-                    available = result
-                    status = .idle
-                }
-            } else {
+            switch result {
+            case .available(let version):
+                // GitHub can roll back to a skipped version after withdrawing a release.
+                let skipped = !manual && version == defaults.string(forKey: Key.skipped)
+                available = skipped ? nil : version
+                status = .idle
+            case .missingPackage:
                 available = nil
-                if manual { status = .current }
+                status = manual ? .missingPackage : .idle
+            case .current:
+                available = nil
+                status = manual ? .current : .idle
             }
         }
     }
@@ -127,7 +133,7 @@ final class ReleaseCheck: ObservableObject {
 }
 
 private extension GitHubRelease {
-    static func latest() async throws -> String {
+    static func latest(localVersion: String, stable: Bool) async throws -> Availability {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -152,7 +158,7 @@ private extension GitHubRelease {
         }
         guard http.expectedContentLength < 0 || http.expectedContentLength == Int64(data.count)
         else { throw URLError(.badServerResponse) }
-        return try validatedVersion(data)
+        return try availability(data, localVersion: localVersion, stable: stable)
     }
 }
 

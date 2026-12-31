@@ -15,6 +15,12 @@ Windows 和 macOS 的 **v0.3.0** 目前可[从源码构建](#从源码构建)。
 - **Windows 10 或 11（x64）**　从 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest) 下载 `Dryless-0.2.0-windows.exe`。如果 Dryless 正在运行，先从系统托盘退出，再运行下载的文件。
 - **macOS 14 或更高版本（Apple 芯片）**　在 Mac 上下载或克隆本仓库，在访达中打开 [`macos/release/Dryless.app`](macos/release/Dryless.app)。请保留完整的应用包。仓库内的应用版本为 **v0.2.0**。
 
+## 检查更新
+
+使用 v0.2.0 的用户需要在 v0.3.0 发布后手动安装一次。从 v0.3.0 起，正式版默认每 24 小时至多自动检查一次 GitHub。打开**设置 → 软件更新**（Windows 位于**通用**页），可以关闭自动检查、手动检查或跳过某个版本。
+
+只有 GitHub 列出与当前平台匹配的安装包时，Dryless 才会提示更新。你可以点击提示打开发布页，自行选择是否下载。
+
 ## 开始使用
 
 1. 进入**监测**，点击摄像头按钮。如果系统提示，请允许访问摄像头。正对摄像头，自然睁眼，等待校准完成。

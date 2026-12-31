@@ -145,7 +145,7 @@ def main():
         # Keep network work out of the launch path. The checker enforces the
         # daily limit, including after a restart or waking from sleep.
         def check_release():
-            if not window._closing and not updates.busy and not window.settings.updates.release:
+            if not window._closing and not updates.busy:
                 updates.check(manual=False)
         QTimer.singleShot(12000, check_release)
         update_timer = QTimer(window)

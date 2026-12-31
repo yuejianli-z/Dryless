@@ -99,6 +99,8 @@ struct SettingsView: View {
         switch updates.status {
         case .idle, .checking: return nil
         case .current: return copy(zh: "暂无更新的正式版。", en: "No newer stable release.")
+        case .missingPackage:
+            return copy(zh: "暂无适用于此 Mac 的安装包。", en: "No installer is available for this Mac yet.")
         case .skipped: return copy(zh: "已跳过，可随时手动检查。", en: "Skipped. You can still check manually.")
         case .failed: return copy(zh: "暂时无法检查更新，请稍后重试。", en: "Could not check GitHub. Try again later.")
         case .browserError: return copy(zh: "未能打开浏览器，请重试。", en: "Could not open the browser. Please retry.")
