@@ -7,9 +7,10 @@ struct RateRingView: View {
     var rate: Double?
     var alertLevel: AlertLevel?
     var size: CGFloat = 128
+    var visible = true
 
     private var progress: Double {
-        min(1, max(0, (rate ?? 0) / 30.0))
+        min(1, max(0, (rate ?? 0) / 40.0))
     }
 
     var body: some View {
@@ -20,7 +21,7 @@ struct RateRingView: View {
                 .trim(from: 0, to: progress)
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(scenePhase == .active && !reduceMotion && rate != nil ? .easeOut(duration: 0.2) : nil, value: progress)
+                .animation(visible && scenePhase == .active && !reduceMotion && rate != nil ? .easeOut(duration: 0.2) : nil, value: progress)
 
             VStack(spacing: 2) {
                 Text(Formatters.optionalRate(rate))

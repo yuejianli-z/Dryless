@@ -42,7 +42,7 @@ public struct AppSettings: Codable, Equatable {
         blinkRatioThreshold: Double = 0.60,
         minClosedFrames: Int = 0,
         minClosedMilliseconds: Int = 0,
-        processEveryNFrames: Int = 1,
+        processEveryNFrames: Int = 2,
         cameraIndex: Int = 0,
         cameraWidth: Int = 640,
         cameraHeight: Int = 480,
@@ -57,7 +57,7 @@ public struct AppSettings: Codable, Equatable {
         self.blinkRatioThreshold = blinkRatioThreshold
         self.minClosedFrames = min(10, max(0, minClosedFrames))
         self.minClosedMilliseconds = minClosedFrames > 0 ? 0 : min(300, max(0, minClosedMilliseconds))
-        self.processEveryNFrames = processEveryNFrames
+        self.processEveryNFrames = min(5, max(1, processEveryNFrames))
         self.cameraIndex = cameraIndex
         self.cameraWidth = cameraWidth
         self.cameraHeight = cameraHeight
@@ -78,7 +78,7 @@ public struct AppSettings: Codable, Equatable {
         let milliseconds = (try? container.decode(Int.self, forKey: .minClosedMilliseconds)) ?? 0
         minClosedFrames = min(10, max(0, frames))
         minClosedMilliseconds = frames > 0 ? 0 : min(300, max(0, milliseconds))
-        processEveryNFrames = (try? container.decode(Int.self, forKey: .processEveryNFrames)) ?? defaults.processEveryNFrames
+        processEveryNFrames = min(5, max(1, (try? container.decode(Int.self, forKey: .processEveryNFrames)) ?? defaults.processEveryNFrames))
         cameraIndex = (try? container.decode(Int.self, forKey: .cameraIndex)) ?? defaults.cameraIndex
         cameraWidth = (try? container.decode(Int.self, forKey: .cameraWidth)) ?? defaults.cameraWidth
         cameraHeight = (try? container.decode(Int.self, forKey: .cameraHeight)) ?? defaults.cameraHeight

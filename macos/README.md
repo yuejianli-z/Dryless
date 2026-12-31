@@ -1,17 +1,21 @@
 # Dryless for macOS 0.3.0
 
-Dryless uses SwiftUI, AVFoundation and Vision on macOS 14 or later. The window and menu bar share the camera, pause and sound controls. Choose English or Simplified Chinese and follow the system appearance or choose light or dark mode.
+Dryless uses SwiftUI and AVFoundation on Apple silicon with macOS 14 or later. The window and menu bar share the camera, pause and sound controls. Choose English or Simplified Chinese and follow the system appearance or choose light or warm gray. New profiles start in warm gray.
 
 ## Monitoring
 
 - Camera input stays in memory. Hiding the preview keeps detection running. Pausing reminders keeps the numeric history running. Muting silences automatic cues. Stopping the camera ends tracking and remembers the user's choice.
-- Vision checks the face first. Eye contours, local contrast, relative width, head pose and pupil position help reject unreliable readings and identify a side view. After sustained face loss, a low-frequency upper-body request can keep the break timer active. Only reliable eye readings count toward blink rates.
-- Each eye has its own baseline. A very narrow initial opening needs a bilateral dip and recovery before counting. A blink counts on reopening. Auto can recheck two stable observations at a new angle within 250 ms. Manual gates require a minimum duration or 1–10 consecutive closed samples. A missing sample breaks the run.
+- MediaPipe Face Landmarker locates the face and both eyes. Pose, contour geometry and local contrast gate two registered 32×32 BGR eye crops. Accelerate evaluates Intel open-closed-eye-0001 with the original weights and (pixel − 127) / 255 normalization. The detector combines each score with eyelid motion and a separate baseline for each eye.
+- The advanced detection interval is 1–5 frames (default 2). Motion can trigger extra samples. A clear, steady open view may reuse locations for less than 120 ms. Every such sample gets new scores. The diagnostics button and ⇧⌘D show immediate decisions, quality, scores and separate rates for sampling and landmark refresh. Control-Shift-D also works on Monitor. Settings shows the measured interval. A closed-eye frame means an analyzed sample.
+- Hidden, repeatedly empty scenes use a motion check and periodic full probes. After 400 ms without a face, Selfie Segmenter Landscape checks presence. Two consistent votes are required. Presence alone advances only the microbreak clock. Loss of tracking immediately suspends automatic audio and resets the reminder clock after 750 ms.
+- Each eye has its own baseline. A narrow opening can calibrate from strong bilateral open scores. Uncertain scores require a bilateral dip and recovery, which do not count as a blink. A blink counts on reopening. Auto can recheck two stable observations at a new angle within 250 ms. Manual gates require a minimum duration or 1–10 consecutive closed samples. A missing sample breaks the run.
 - The reminder clock advances only between open observations at most 250 ms apart. Closure or lost tracking stops automatic audio. At 800 ms the whole closure is discarded. The closed-eyes label requires two continuous seconds of deep bilateral closure after confirmed opening.
 - Three reminder stages default to 8 seconds, then 5-second intervals. The strongest stage repeats. Polite, Sharp, Ding and Blip each have three sounds. After 20 minutes of presence the break prompt takes priority for up to 30 seconds. Its single sound requires confirmed open eyes.
 - Live rates cover the last 60 seconds. The rate and minute chart require 30 valid seconds. A recorded zero remains distinct from missing data. Reports weight rates by tracked time. Stats supports date ranges, hour/day/week/month grouping, drill-down, legacy history and CSV export.
 
-The native Vision checks use different signals from the Windows models. Before distribution, verify front and side gaze, a moving gaze, occlusion, glasses, tracking loss, camera switching between resolutions, sleep and lock on real hardware. Verify the menu bar, all sounds and a full break cycle as well.
+The packaged app uses MediaPipe Tasks 0.10.33 through a native C bridge. It works offline without Python. If face tracking cannot initialize, Vision provides a fallback with different geometry and upper-body detection. An unavailable eye model leaves geometry-only decisions. Missing or uncertain segmentation stays unconfirmed. The three pinned model files and accompanying notices live in [Resources](Sources/DrylessMac/Resources/README.md).
+
+Before distribution, verify front and side gaze, a moving gaze, occlusion, glasses, tracking loss, camera switching between resolutions, sleep and lock on real hardware. Verify the menu bar, all sounds and a full break cycle as well.
 
 ## Build and test
 
@@ -25,17 +29,31 @@ swift run DrylessCoreChecks
 
 Core checks use synthetic observations, timestamps, release metadata and temporary stores. They cover gaze transitions, timing gates, sound decisions, rolling and fixed-minute denominators, weighted history, migration and settings.
 
+For the full camera pipeline use a packaged app. A plain SwiftPM build has no embedded Tasks library. Packaging extracts just the arm64 library from the pinned distribution. Set `DRYLESS_MEDIAPIPE_WHEEL` to a local copy of `mediapipe-0.10.33-py3-none-macosx_11_0_arm64.whl` to package offline. Otherwise the packaging step downloads it from PyPI. The script checks the wheel, library, model and license digests before signing. The C declarations and ONNX offsets are version-specific.
+
 For a separate preview, run the following from `macos/`.
 
 ```bash
 out="$(mktemp -d)"
 DRYLESS_PREVIEW=1 DRYLESS_OUTPUT_DIR="$out" bash script/package_release.sh 0.3.0
-open "$out/Dryless Preview.app"
+app="$out/Dryless Preview.app"
+"$app/Contents/MacOS/DrylessMac" --model-check ../docs/readme-assets/shared/readme-demo-person-16x9-crop.jpg
+bash script/archive_app.sh "$app" "$out/Preview.zip"
 ```
 
 The preview has its own bundle identifier and stores settings and history in `~/Library/Application Support/Dryless Preview`. Leave `DRYLESS_DATA_DIR` unset or point it to an empty test directory. The standard app uses `~/Library/Application Support/Dryless`. The development helper `script/build_and_run.sh` stages and opens a standard local build.
 
 For a standard build, use a new output directory and omit `DRYLESS_PREVIEW`. The script ad-hoc signs and verifies the bundle for the host architecture. It refuses to replace an existing app. The older checked-in app under `release/` is separate from the 0.3.0 source. Developer ID signing and notarization remain distribution steps.
+
+## Offline evaluation
+
+The model check accepts an optional second directory with matching Float32 `synthetic.bin` and `reference.bin` files for 256 normalized crops. It uses a portrait, a forced missing-face observation, black frames and synthetic timestamps. These checks do not measure blink accuracy.
+
+Developers with an authorized local Eyeblink8 dataset can run the following optional benchmark with Python, NumPy and OpenCV. The driver uses the same AVI decoding and annotation rules as Windows commit `e248085`. It sends pixels and timestamps over a local pipe to the packaged detector. The camera and profile remain unopened. Each ID matches once between its start and 150 ms after its end. The optional Windows report must use the same clips and settings. Output must be a new file.
+
+```bash
+python3 script/eyeblink8.py "$DATASET" --app "$app" --output "$out/mac.json" --windows "$WINDOWS_REPORT"
+```
 
 ## Version checks and demo
 

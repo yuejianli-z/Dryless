@@ -6,7 +6,7 @@ enum DrylessAppearance: String {
     case system, light, dark
 
     static let key = "dryless.windowAppearance"
-    static let initial: DrylessAppearance = Bundle.main.bundleIdentifier?.hasSuffix(".preview") == true ? .dark : .system
+    static let initial: DrylessAppearance = .dark
 
     var scheme: ColorScheme? {
         switch self {

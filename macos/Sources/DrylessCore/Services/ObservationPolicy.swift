@@ -8,7 +8,7 @@ public struct PresenceTracker {
 
     public init() {}
 
-    // The expensive Vision request is lazy and needs two matching observations.
+    // The person detection request is lazy and needs two matching observations.
     public mutating func sample(at now: TimeInterval, face: Bool, probe: () -> Bool?) -> Presence {
         if face {
             self = PresenceTracker()

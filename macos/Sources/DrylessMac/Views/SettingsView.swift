@@ -4,12 +4,14 @@ import SwiftUI
 @MainActor
 struct SettingsView: View {
     @ObservedObject var controller: AppController
+    @State private var advancedOpen: Bool
     @EnvironmentObject private var updates: ReleaseCheck
     @ObservedObject private var settingsStore: SettingsStore
     @AppStorage(DrylessAppearance.key) private var appearance = DrylessAppearance.initial
 
     init(controller: AppController) {
         self.controller = controller
+        _advancedOpen = State(initialValue: controller.readmeDemo != nil)
         self._settingsStore = ObservedObject(wrappedValue: controller.settingsStore)
     }
 
@@ -235,7 +237,7 @@ struct SettingsView: View {
             title: L10n.text("settings_detection", controller.language),
             subtitle: copy(zh: "通常无需修改；调整阈值会重新校准。", en: "Usually best left unchanged; threshold edits recalibrate detection.")
         ) {
-            DisclosureGroup(copy(zh: "显示高级检测参数", en: "Show advanced detection controls")) {
+            DisclosureGroup(copy(zh: "显示高级检测参数", en: "Show advanced detection controls"), isExpanded: $advancedOpen) {
                 VStack(spacing: 12) {
                     SliderRow(
                         title: L10n.text("blink_threshold", controller.language),
@@ -244,6 +246,26 @@ struct SettingsView: View {
                         step: 0.05,
                         suffix: ""
                     )
+                    Divider()
+                    SliderRow(
+                        title: copy(zh: "检测间隔（帧）", en: "Sample every N frames"),
+                        value: intBinding(\.processEveryNFrames), range: 1...5, step: 1, suffix: ""
+                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(copy(zh: "眼部动作会临时加快检测。闭眼帧数按实际检测次数计算。",
+                                  en: "Eye movement speeds up sampling. Closure counts use analyzed frames."))
+                        if let hz = controller.observation?.sampleHz, hz > 0 {
+                            let speed = String(format: "%.1f Hz · %.0f ms", hz, 1000/hz)
+                            Text(copy(zh: "近期实际采样 \(speed)", en: "Recent samples \(speed)"))
+                                .monospacedDigit()
+                        } else {
+                            Text(copy(zh: "稳定检测到人脸后显示实际采样间隔。",
+                                      en: "The interval appears after steady face tracking."))
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Divider()
                     closureSettings
                 }

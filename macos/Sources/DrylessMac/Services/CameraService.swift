@@ -98,17 +98,26 @@ final class CameraService: NSObject, ObservableObject {
     let preview = CameraPreviewFeed()
     @Published private(set) var actualResolution: CGSize?
 
-    var onMeasurement: ((EyeMeasurement, TimeInterval) -> Void)?
+    var onMeasurement: ((FrameObservation, TimeInterval) -> Void)?
 
     private let sessionQueue = DispatchQueue(label: "dryless.camera.session")
     private let videoQueue = DispatchQueue(label: "dryless.camera.video")
     // Only the serial videoQueue creates and uses this context.
     private lazy var context = CIContext()
     private let previewSlot = DispatchSemaphore(value: 1)
-    private let visionDetector = VisionBlinkDetector()
+    private var pipeline: (token: Int, analyzer: FrameAnalyzer)?
+    var monitorVisible: Bool { stateLock.withLock { previewOnScreen } }
+
+    private func analyzer(_ token: Int) -> FrameAnalyzer {
+        if let pipeline, pipeline.token == token { return pipeline.analyzer }
+        let next = FrameAnalyzer()
+        pipeline = (token,next)
+        return next
+    }
     private let stateLock = NSLock()
 
     private var session: AVCaptureSession?
+    private var failureObservers: [NSObjectProtocol] = []
     private var lockedDevice: AVCaptureDevice?
     private var generation = 0
     private var acceptingFramesForGeneration: Int?
@@ -177,6 +186,7 @@ final class CameraService: NSObject, ObservableObject {
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.clearFailureObservers()
             let oldSession = self.session
             self.session = nil
             if oldSession?.isRunning == true {
@@ -218,6 +228,9 @@ final class CameraService: NSObject, ObservableObject {
             return generation
         }
         guard let token = next else { return }
+        videoQueue.async { [weak self] in
+            if let self, self.isCurrent(token) { self.pipeline = nil }
+        }
         DispatchQueue.main.async { [weak self] in
             guard self?.isCurrent(token) == true else { return }
             self?.state = .stopping
@@ -227,6 +240,7 @@ final class CameraService: NSObject, ObservableObject {
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.clearFailureObservers()
             let oldSession = self.session
             self.session = nil
             if oldSession?.isRunning == true {
@@ -298,9 +312,15 @@ final class CameraService: NSObject, ObservableObject {
                 return
             }
             session = captureSession
+            observeFailures(captureSession, device: device, token: token)
             captureSession.startRunning()
+            if !captureSession.isRunning {
+                stop(finalState: .failed(.inputUnavailable), matching: token)
+                return
+            }
 
             guard isCurrent(token) else {
+                clearFailureObservers()
                 captureSession.stopRunning()
                 session = nil
                 releaseDeviceConfigurationLock()
@@ -317,6 +337,26 @@ final class CameraService: NSObject, ObservableObject {
             releaseDeviceConfigurationLock()
             publish(state: .failed((error as? CameraFailure) ?? .system(error.localizedDescription)), for: token)
         }
+    }
+
+    private func clearFailureObservers() {
+        failureObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        failureObservers.removeAll()
+    }
+
+    // Observe only the active device/session. A stale notification after a
+    // resolution change must never stop its replacement.
+    private func observeFailures(_ capture: AVCaptureSession, device: AVCaptureDevice, token: Int) {
+        clearFailureObservers()
+        let center = NotificationCenter.default
+        let failure: @Sendable (Notification) -> Void = { [weak self] _ in
+            let denied = AVCaptureDevice.authorizationStatus(for: .video) != .authorized
+            self?.stop(finalState: denied ? .denied : .failed(.disconnected), matching: token)
+        }
+        failureObservers = [
+            center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: capture, queue: nil, using: failure),
+            center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil, using: failure)
+        ]
     }
 
     private func scheduleStartTimeout(for token: Int) {
@@ -407,7 +447,7 @@ final class CameraService: NSObject, ObservableObject {
 }
 
 extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
-    private func deliver(_ measurement: EyeMeasurement, at uptime: TimeInterval, token: Int) {
+    private func deliver(_ measurement: FrameObservation, at uptime: TimeInterval, token: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.frameGeneration() == token else { return }
             self.onMeasurement?(measurement, uptime)
@@ -417,8 +457,8 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
         guard let token = frameGeneration(), stateLock.withLock({ activeOutput === output }) else { return }
-        deliver(EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0),
-                at: ProcessInfo.processInfo.systemUptime, token: token)
+        let now = ProcessInfo.processInfo.systemUptime
+        deliver(analyzer(token).missing(at: now), at: now, token: token)
     }
 
     func captureOutput(
@@ -429,7 +469,7 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         let frameUptime = ProcessInfo.processInfo.systemUptime
         guard let token = frameGeneration(), stateLock.withLock({ activeOutput === output }) else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-            deliver(EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0), at: frameUptime, token: token)
+            deliver(analyzer(token).missing(at: frameUptime), at: frameUptime, token: token)
             return
         }
 
@@ -452,9 +492,11 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
 
         if count == 1 { publish(state: .running, for: token) }
-        let measurement = visionDetector.measure(pixelBuffer: pixelBuffer, at: frameUptime, generation: token)
+        guard let measurement = analyzer(token).process(pixelBuffer, at: frameUptime, settings: localSettings,
+                                                        visible: monitorVisible && localSettings.previewVisible)
+        else { return }
         guard frameGeneration() == token, isCurrent(token) else { return }
-        deliver(measurement.eyeMeasurement, at: frameUptime, token: token)
+        deliver(measurement, at: frameUptime, token: token)
         let draw = localSettings.previewVisible && stateLock.withLock { previewOnScreen } &&
             (count == 1 || frameUptime - lastPreview >= 0.06)
         if draw { lastPreview = frameUptime }
@@ -484,7 +526,7 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         visible: Bool
     ) {
         // Skip only display work if the main thread has not consumed the last frame.
-        // The Vision result was already delivered above, even with preview hidden.
+        // The detection result was already delivered above, even with preview hidden.
         guard visible, previewSlot.wait(timeout: .now()) == .success else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {

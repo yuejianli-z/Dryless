@@ -183,9 +183,9 @@ public final class HistoryStore {
                 formatter.string(from: record.bucketStart),
                 local.string(from: record.bucketStart),
                 record.rateSeconds > 0 ? (record.blinks.map(String.init) ?? "") : "",
-                record.validSeconds.map { String(format: "%.3f", $0) } ?? "",
+                record.validSeconds.map { String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), $0) } ?? "",
                 escapeCSV(record.sessionID ?? ""),
-                escapeCSV(record.missingReason ?? "")
+                escapeCSV(record.missingReason ?? (record.rateSeconds == 0 ? "insufficient_tracking" : ""))
             ].joined(separator: ","))
         }
         return rows.joined(separator: "\n") + "\n"
@@ -364,8 +364,25 @@ public final class HistoryStore {
         try FileManager.default.copyItem(at: fileURL, to: backup)
     }
 
-    private func escapeCSV(_ value: String) -> String {
-        guard value.contains(",") || value.contains("\"") || value.contains("\n") else { return value }
+    public func exportCSV(from start: Date, through end: Date, to target: URL,
+                          calendar: Calendar = .current) throws {
+        guard target.isFileURL, target.pathExtension.lowercased() == "csv",
+              target.standardizedFileURL != fileURL.standardizedFileURL else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let data = try csv(from: start, through: end, calendar: calendar)
+        try Task.checkCancellation()
+        try Data(("\u{feff}" + data).utf8).write(to: target, options: .atomic)
+    }
+
+    public func exportSnapshot() -> HistoryStore {
+        HistoryStore(storageDirectory: fileURL.deletingLastPathComponent())
+    }
+
+    private func escapeCSV(_ original: String) -> String {
+        let first = original.drop(while: { $0.isWhitespace }).first
+        let value = first.map { "=+-@".contains($0) } == true ? "'" + original : original
+        guard value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") else { return value }
         return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
     }
 }

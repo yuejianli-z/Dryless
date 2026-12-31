@@ -1,9 +1,13 @@
 import Foundation
 
-/// Vision supplies normalized lid gaps. The same decision feeds history, cues and display.
+/// The camera supplies normalized lid gaps. The same decision feeds history, cues and display.
 public struct BlinkDetectionEngine {
     private typealias Eyes = (left: Double, right: Double)
     private var settings: AppSettings
+    private var confirmedOpen: [Eyes] = []
+    private var lastBlink: Date?
+    private var fastSince: Date?
+    public private(set) var needsFastSample = false
     private var blinkCount = 0
     private var lastSample: Date?
     private var baseline: Eyes?
@@ -42,6 +46,10 @@ public struct BlinkDetectionEngine {
 
     private mutating func cancelTransition() {
         closure = Closure()
+        confirmedOpen.removeAll(keepingCapacity: true)
+        fastSince = nil
+        needsFastSample = false
+        lastBlink = nil
         pose.removeAll(keepingCapacity: true)
         startup.removeAll(keepingCapacity: true)
         narrowDip = nil
@@ -72,7 +80,8 @@ public struct BlinkDetectionEngine {
             buffer.removeAll(keepingCapacity: true)
         }
 
-        guard measurement.faceDetected, measurement.eyesTracked,
+        let scores = measurement.scores
+        guard measurement.faceDetected, measurement.eyesTracked, scores?.valid != false,
               (0.0...0.80).contains(eyes.left), (0.0...0.80).contains(eyes.right),
               date.timeIntervalSinceReferenceDate.isFinite else {
             cancelTransition()
@@ -83,25 +92,28 @@ public struct BlinkDetectionEngine {
             return result(.unknown)
         }
         lastSample = date
-        if baseline == nil { calibrate(eyes, at: date) }
+        if baseline == nil { calibrate(eyes, at: date, scores: scores) }
         guard let baseline else { return result(.calibrating) }
         var relative = Self.relative(eyes, to: baseline)
-        if learnStablePose(eyes, low: relative.low, high: relative.high), let updated = self.baseline {
+        let bothShut = (scores?.upper ?? 1) <= 0.35
+        if learnStablePose(eyes, scores: scores, low: relative.low, high: relative.high), let updated = self.baseline {
             relative = Self.relative(eyes, to: updated)
         }
         let (low, high) = relative
         let ratio = (low + high) / 2
         let recovered = settings.minClosedFrames == 0 && settings.minClosedMilliseconds == 0 &&
-            recheck(eyes, at: date, low: low, high: high)
+            (scores == nil || settings.blinkRatioThreshold <= 0.50) &&
+            recheck(eyes, at: date, low: low, high: high) && !bothShut
         var hit = closure.sample(low: low, high: high, date: date, gap: gap,
-                                 settings: settings, stableTurn: pose.count >= 2, recovered: recovered)
+                                 settings: settings, stableTurn: pose.count >= 2 && high >= 1.10,
+                                 recovered: recovered, eyes: eyes, baseline: baseline, scores: scores, armed: armed)
         var state = closure.state
         let elapsed = closedSince.map { date.timeIntervalSince($0) } ?? 0
         let long = elapsed >= 0.8 - 1e-6
         if long { armed = false; dip = nil }
 
         // A permissive blink threshold alone must never label an occlusion as rest.
-        if state == .closed, seenOpen, high <= 0.55, ratio <= 0.48, max(eyes.left, eyes.right) <= 0.14 {
+        if state == .closed, seenOpen, scores == nil || bothShut, high <= 0.55, ratio <= 0.48, max(eyes.left, eyes.right) <= 0.14 {
             if deepSince == nil { deepSince = date }
         } else {
             deepSince = nil
@@ -126,11 +138,20 @@ public struct BlinkDetectionEngine {
             uncertainSince = nil
         }
         hit = hit && armed && state == .open
-        if hit { blinkCount += 1; dip = nil }
+        if hit, scores != nil, let lastBlink, date.timeIntervalSince(lastBlink) < 0.15 - 1e-6 { hit = false }
+        if hit { blinkCount += 1; dip = nil; lastBlink = date }
         if state == .open {
             armed = true
             seenOpen = true
-            if low >= 0.80 && pose.isEmpty { learn(eyes) }
+            let clear = !hit && (scores?.lower ?? 0) >= 0.85 && low >= 0.50 && ratio >= 0.62
+            if (low >= 0.8 || clear) && pose.isEmpty && !bothShut { learn(eyes) }
+        }
+        if state != .open || dip != nil || (low < 0.78 && high < 0.94) {
+            if fastSince == nil || (state == .closed && elapsed == 0) { fastSince = date }
+            needsFastSample = date.timeIntervalSince(fastSince ?? date) < 0.35
+        } else {
+            fastSince = nil
+            needsFastSample = false
         }
         return result(state, ratio: ratio, blinked: hit)
     }
@@ -145,7 +166,14 @@ public struct BlinkDetectionEngine {
         return (min(left, right), max(left, right))
     }
 
-    private mutating func calibrate(_ eyes: Eyes, at date: Date) {
+    private mutating func calibrate(_ eyes: Eyes, at date: Date, scores: EyeScores?) {
+        // A low camera can foreshorten both eyes. Lower the floor only with
+        // independent image evidence, and retain the prior-open safeguard.
+        if let scores, scores.lower >= 0.85, min(eyes.left, eyes.right) >= 0.025,
+           prior.map({ Self.relative(eyes, to: $0).high >= 0.60 }) ?? true {
+            confirmedOpen.append(eyes)
+            if confirmedOpen.count == 8 { acceptBaseline(confirmedOpen); return }
+        } else { confirmedOpen.removeAll(keepingCapacity: true) }
         if let event = narrowDip {
             let pair = Self.relative(eyes, to: event.reference)
             if date.timeIntervalSince(event.date) < 0.8 {
@@ -174,7 +202,7 @@ public struct BlinkDetectionEngine {
             }
             if pair.low < 0.75 || pair.high > 1.25 { startup.removeAll() }
         }
-        guard min(eyes.left, eyes.right) >= 0.055 else { startup.removeAll(); return }
+        guard (scores?.upper ?? 1) > 0.1, min(eyes.left, eyes.right) >= (scores == nil ? 0.055 : 0.025) else { startup.removeAll(); return }
         startup.append(eyes)
         if startup.count > 8 { startup.removeFirst() }
         if let prior, Self.relative(eyes, to: prior).high < 0.60 { return }
@@ -185,6 +213,7 @@ public struct BlinkDetectionEngine {
 
     private mutating func acceptBaseline(_ samples: [Eyes]) {
         buffer.removeAll(keepingCapacity: true)
+        confirmedOpen.removeAll(keepingCapacity: true)
         for eyes in samples { learn(eyes) }
         prior = nil
         startup.removeAll()
@@ -199,11 +228,11 @@ public struct BlinkDetectionEngine {
         baseline = (buffer.map { $0.left }.sorted()[index], buffer.map { $0.right }.sorted()[index])
     }
 
-    private mutating func learnStablePose(_ eyes: Eyes, low: Double, high: Double) -> Bool {
-        let side = low >= 0.45 && low < 0.85 && high >= 1.10 && high < 1.90 &&
+    private mutating func learnStablePose(_ eyes: Eyes, scores: EyeScores?, low: Double, high: Double) -> Bool {
+        let side = (scores?.upper ?? 1) > 0.35 && low >= 0.45 && low < 0.85 && high >= 1.10 && high < 1.90 &&
             (low + high) / 2 >= 0.80 && min(eyes.left, eyes.right) >= 0.055
         // Vision also needs to adapt to a sustained change of camera distance.
-        let shifted = low >= 0.45 && low < 0.80 && high - low <= 0.12 &&
+        let shifted = scores == nil && low >= 0.45 && low < 0.80 && high - low <= 0.12 &&
             min(eyes.left, eyes.right) >= 0.16
         guard side || shifted else { pose.removeAll(keepingCapacity: true); return false }
         if let first = pose.first,
@@ -231,6 +260,7 @@ public struct BlinkDetectionEngine {
     }
 
     private struct Closure {
+        private var lowest: Eyes?
         private var began: Date?
         private var recovery: Date?
         private var frames = 0
@@ -241,10 +271,27 @@ public struct BlinkDetectionEngine {
         private(set) var state: EyeState = .open
 
         mutating func sample(low: Double, high: Double, date: Date, gap: Double, settings: AppSettings,
-                             stableTurn: Bool, recovered: Bool) -> Bool {
+                             stableTurn: Bool, recovered: Bool, eyes: Eyes,
+                             baseline: Eyes, scores: EyeScores?, armed: Bool) -> Bool {
             let threshold = settings.blinkRatioThreshold
             var margin = max(low - threshold, high - min(0.90, threshold + 0.12))
             if low < 0.45 && high >= 0.72 { margin = max(margin, 0) }
+            let ratio = (low + high) / 2
+            var reopened = low >= min(0.95, threshold + 0.15) || stableTurn
+            let bothShut = (scores?.upper ?? 1) <= 0.35
+            if let scores {
+                let convincing = high < 0.67 && ratio < 0.55
+                if !(convincing || (bothShut && ratio < 0.68)) { margin = max(0, margin) }
+                reopened = low >= min(0.73, threshold + 0.15) || stableTurn
+                // Require actual bilateral rise. Scores cannot invent a closed frame.
+                let rise = lowest.map { eyes.left - $0.left >= 0.15 * baseline.left &&
+                                        eyes.right - $0.right >= 0.15 * baseline.right } ?? false
+                if (qualified && armed && rise && scores.lower >= 0.85 && low >= 0.28 && ratio >= 0.36) ||
+                    (scores.lower >= 0.70 && low >= 0.44 && ratio >= 0.55) {
+                    margin = max(0, margin)
+                    reopened = true
+                } else if margin < 0 || bothShut { reopened = false }
+            }
             let requiredFrames = settings.minClosedFrames
             let dwell = requiredFrames > 0 ? 0.0 : Double(settings.minClosedMilliseconds) / 1000
             let interpolate = dwell > 0 && gap > 0 && gap <= 0.100_001
@@ -252,6 +299,9 @@ public struct BlinkDetectionEngine {
             defer { previousMargin = margin }
 
             if margin < 0 {
+                if scores != nil, lowest.map({ eyes.left + eyes.right < $0.left + $0.right }) ?? true {
+                    lowest = eyes
+                }
                 if began == nil {
                     began = date
                     frames = 0
@@ -277,12 +327,14 @@ public struct BlinkDetectionEngine {
             }
             began = nil
             entry = nil
-            let ambiguous = low < 0.45 || (low < threshold && (low + high) / 2 < 0.60)
+            if !qualified { lowest = nil }
+            var ambiguous = low < 0.45 || (low < threshold && ratio < 0.60)
+            if scores != nil { ambiguous = !reopened && (ambiguous || bothShut) }
             let waiting = state == .closed || state == .opening || qualified
-            if low < threshold { recovery = nil }
-            if waiting && low >= threshold && recovery == nil { recovery = date }
+            if low < threshold || bothShut { recovery = nil }
+            if waiting && low >= threshold && !bothShut && recovery == nil { recovery = date }
             let sustained = recovery.map { date.timeIntervalSince($0) >= 0.20 } ?? false
-            if recovered || low >= min(0.95, threshold + 0.15) || (stableTurn && high >= 1.10) || sustained {
+            if recovered || reopened || sustained {
                 let hit = qualified || recovered
                 self = Closure()
                 return hit

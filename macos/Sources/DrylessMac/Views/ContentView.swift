@@ -9,6 +9,7 @@ struct ContentView: View {
     @SceneStorage("selectedSection") private var selectedSectionRaw = AppSection.monitor.rawValue
     @State private var columns = NavigationSplitViewVisibility.automatic
     @State private var eligibleReport: UUID?
+    @State private var windowVisible = true
     @State private var previewWindow = UUID()
     @State private var demoPage = AppSection(
         rawValue: ProcessInfo.processInfo.environment["DRYLESS_DEMO_PAGE"] ?? ""
@@ -38,7 +39,8 @@ struct ContentView: View {
                 .background(BrandPalette.canvas)
                 .navigationTitle(selectedSection.title(language: controller.language))
         }
-        .onChange(of: scenePhase != .background && selectedSection == .monitor, initial: true) { _, visible in
+        .background(WindowVisibility(visible: $windowVisible))
+        .onChange(of: windowVisible && scenePhase != .background && selectedSection == .monitor, initial: true) { _, visible in
             if controller.readmeDemo == nil { controller.camera.setPreviewOnScreen(visible, window: previewWindow) }
         }
         .onDisappear {
@@ -101,12 +103,38 @@ struct ContentView: View {
     private var detail: some View {
         switch selectedSection {
         case .monitor:
-            MonitorView(controller: controller)
+            MonitorView(controller: controller, windowVisible: windowVisible)
         case .stats:
             StatsView(controller: controller, eligibleReport: $eligibleReport)
         case .settings:
             SettingsView(controller: controller)
                 .environmentObject(updates)
+        }
+    }
+}
+
+/// The scene can remain active behind another window or after minimization.
+private struct WindowVisibility: NSViewRepresentable {
+    @Binding var visible: Bool
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.change = { visible = $0 }
+        return probe
+    }
+    func updateNSView(_ nsView: Probe, context: Context) {}
+
+    final class Probe: NSView {
+        var change: ((Bool) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            DispatchQueue.main.async { [weak self] in self?.refresh() }
+        }
+        @objc private func refresh() {
+            if let window { change?(window.occlusionState.contains(.visible) && !window.isMiniaturized) }
         }
     }
 }

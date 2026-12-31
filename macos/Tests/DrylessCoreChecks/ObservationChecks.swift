@@ -13,6 +13,10 @@ private let obscured = EyeMeasurement(faceDetected: true, leftOpenness: 0, right
 private func stamp(_ t: Double) -> Date { Date(timeIntervalSinceReferenceDate: t) }
 
 func checkTurns() throws {
+    for cutoff in [0.0, 0.125, 0.20] { try runTurns(cutoff) }
+}
+
+private func runTurns(_ cutoff: Double) throws {
     // Sweep the 65 ms turn and 85 ms dip from the Windows transition test.
     for (a, b, expected) in [(0.30,0.48,1), (0.32,0.32,1), (0.48,0.50,0), (0.18,1.0,0), (1.0,1.0,0)] {
         for (left, right) in [(0.216,0.375), (0.198,0.357), (0.233,0.388)] {
@@ -26,7 +30,11 @@ func checkTurns() throws {
                         let close = max(0, min(1, (t - 0.087) / 0.033, (0.238 - t) / 0.033))
                         let x = (0.30 + (left - 0.30) * turn) * (1 - (1 - a) * close)
                         let y = (0.30 + (right - 0.30) * turn) * (1 - (1 - b) * close)
-                        let pair = phase % 2 == 0 ? eyes(x,y) : eyes(y,x)
+                        var pair = phase % 2 == 0 ? eyes(x,y) : eyes(y,x)
+                        if cutoff > 0 {
+                            pair.scores = EyeScores(left: pair.leftOpenness < cutoff ? 0.02 : 0.96,
+                                                    right: pair.rightOpenness < cutoff ? 0.02 : 0.96)
+                        }
                         if engine.process(pair, at: stamp(2 + t)).blinked { hits += 1 }
                     }
                     try expect(hits == expected, "Turn \(a), \(b) / \(left) @ \(hz) phase \(phase) counted \(hits)")

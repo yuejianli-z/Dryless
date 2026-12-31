@@ -13,6 +13,7 @@ final class AppController: ObservableObject {
     )
     @Published var historyError: String?
     @Published var exportResult: String?
+    @Published private(set) var exporting = false
 
     let settingsStore: SettingsStore
     let historyStore: HistoryStore
@@ -20,7 +21,9 @@ final class AppController: ObservableObject {
     let readmeDemo: ReadmeDemoFixture?
 
     private let alerts = AlertService()
-    private var engine: BlinkDetectionEngine
+    @Published var diagnosticsVisible = false
+    private(set) var observation: FrameObservation?
+    private(set) var readingStamp: TimeInterval = 0
     private var cues = CuePolicy()
     private var display = MonitorFilter()
     private var watchdog: Task<Void, Never>?
@@ -47,7 +50,6 @@ final class AppController: ObservableObject {
         self.historyStore = historyStore
         self.camera = camera
         self.readmeDemo = readmeDemo
-        self.engine = BlinkDetectionEngine(settings: settingsStore.settings, now: sessionStartDate)
 
         camera.onMeasurement = { [weak self] measurement, frameUptime in
             // CameraService validates the generation again on the main queue.
@@ -59,7 +61,6 @@ final class AppController: ObservableObject {
             .sink { [weak self] settings in
                 guard let self else { return }
                 self.objectWillChange.send()
-                self.engine.updateSettings(settings)
                 self.camera.updateSettings(settings)
                 if !settings.soundEnabled {
                     self.alerts.cancelAutomatic()
@@ -162,6 +163,7 @@ final class AppController: ObservableObject {
             // Demo windows must never open the real camera, including after a toggle.
             let settings = settingsStore.settings
             camera.startReadmeDemo(settings: settings, image: settings.previewVisible ? readmeDemo.image : nil)
+            observation = readmeDemo.diagnosticSample
             snapshot = readmeDemo.snapshot
             alertCounts = readmeDemo.alertCounts
             return
@@ -210,7 +212,8 @@ final class AppController: ObservableObject {
                 previous.escalationIntervalSeconds != current.escalationIntervalSeconds ||
                 previous.blinkRatioThreshold != current.blinkRatioThreshold ||
                 previous.minClosedFrames != current.minClosedFrames ||
-                previous.minClosedMilliseconds != current.minClosedMilliseconds {
+                previous.minClosedMilliseconds != current.minClosedMilliseconds ||
+                previous.processEveryNFrames != current.processEveryNFrames {
                 cues.resetReminder()
                 snapshot.alertLevel = nil
                 snapshot.noBlinkSeconds = nil
@@ -270,6 +273,7 @@ final class AppController: ObservableObject {
     }
 
     func exportHistory(from start: Date, through end: Date) {
+        guard !exporting else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.canCreateDirectories = true
@@ -279,13 +283,20 @@ final class AppController: ObservableObject {
             return
         }
 
-        do {
-            let csv = try historyStore.csv(from: start, through: end)
-            try csv.write(to: url, atomically: true, encoding: .utf8)
-            exportResult = language == .zh ? "已导出到 \(url.lastPathComponent)" : "Exported to \(url.lastPathComponent)"
-        } catch {
-            exportResult = error.localizedDescription
-            NSSound.beep()
+        let snapshot = historyStore.exportSnapshot()
+        exporting = true
+        exportResult = nil
+        Task {
+            defer { exporting = false }
+            do {
+                try await Task.detached(priority: .utility) {
+                    try snapshot.exportCSV(from: start, through: end, to: url)
+                }.value
+                exportResult = language == .zh ? "已导出到 \(url.lastPathComponent)" : "Exported to \(url.lastPathComponent)"
+            } catch {
+                exportResult = error.localizedDescription
+                NSSound.beep()
+            }
         }
     }
 
@@ -318,15 +329,15 @@ final class AppController: ObservableObject {
                 let gap = now - self.lastFrame
                 if gap >= 3 { self.camera.disconnected(); return }
                 if gap > OpenEyeClock.maxGap {
-                    self.handle(EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0), at: now)
+                    self.handle(nil, at: now)
                 }
             }
         }
         let sessionID = UUID().uuidString
-        engine.resetSession(at: sessionStartDate)
         liveWindow = LiveBlinkWindow(startUptime: sessionStartUptime, startDate: sessionStartDate, sessionID: sessionID)
         alertCounts = Dictionary(uniqueKeysWithValues: AlertLevel.allCases.map { ($0, 0) })
         snapshot = .initial
+        observation = nil
     }
 
     private func endSession() {
@@ -338,6 +349,7 @@ final class AppController: ObservableObject {
             snapshot.recentMinutes.append(minute)
         }
         liveWindow = nil
+        observation = nil
         snapshot.eyeState = .absent
         snapshot.presence = .checking
         snapshot.sideView = false
@@ -353,14 +365,15 @@ final class AppController: ObservableObject {
         snapshot.sessionEnded = snapshot.sessionDuration > 0
     }
 
-    private func handle(_ measurement: EyeMeasurement, at nowUptime: TimeInterval) {
+    private func handle(_ frame: FrameObservation?, at nowUptime: TimeInterval) {
         guard camera.state == .running, nowUptime >= sessionStartUptime, liveWindow != nil else { return }
         // Never play a delayed result after the watchdog has reported a gap.
         if let lastHandled, nowUptime <= lastHandled { return }
         lastHandled = nowUptime
-        // The frame's acquisition time is independent of Vision and main queue latency.
-        let nowDate = sessionStartDate.addingTimeInterval(nowUptime - sessionStartUptime)
-        let result = engine.process(measurement, at: nowDate)
+        let measurement = frame?.eyes ?? EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0)
+        let result = frame?.result ?? .missing(totalBlinks: snapshot.totalBlinks)
+        let rawChanged = frame?.result.state != observation?.result.state
+        observation = frame
         let cue = cues.sample(at: nowUptime, state: result.state, blinked: result.blinked,
                               presence: measurement.presence, paused: isPaused, settings: settingsStore.settings)
         let microbreak = cue.microbreak
@@ -399,7 +412,9 @@ final class AppController: ObservableObject {
             lateral != snapshot.sideView || cue.level != snapshot.alertLevel ||
             microbreak.isActive != snapshot.microbreakActive || !live.completedMinutes.isEmpty ||
             display.rate != snapshot.blinkRate || (cue.elapsed == 0 && (snapshot.noBlinkSeconds ?? 0) > 0)
-        guard changed || nowUptime - lastDisplayUptime >= 0.1 else { return }
+        guard changed || rawChanged || nowUptime - lastDisplayUptime >= (camera.monitorVisible ? 0.05 : 1)
+        else { return }
+        readingStamp = nowUptime
         lastDisplayUptime = nowUptime
         var recent = snapshot.recentMinutes
         if !live.completedMinutes.isEmpty {

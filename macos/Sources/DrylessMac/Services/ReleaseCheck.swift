@@ -34,7 +34,7 @@ final class ReleaseCheck: ObservableObject {
         let isDisabled = process.arguments.contains("--readme-demo")
             || process.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
         // The preview has a numeric marketing version, but a .preview bundle ID
-        // and a distinct build number (e.g. 300.6). Local builds are manual too.
+        // and a distinct build number (e.g. 300.8). Local builds are manual too.
         let isStable = !isDisabled && bundle.bundleIdentifier == "com.yuejianli.dryless.mac"
             && short != nil && short == build && GitHubRelease.version(short ?? "") != nil
         let preferences = UserDefaults.standard

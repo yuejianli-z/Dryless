@@ -378,6 +378,13 @@ func checkSettingsPersistenceAndBackwardDefaults() throws {
 }
 
 let checks: [(String, () throws -> Void)] = [
+    ("protected CSV export", checkExportProtection),
+    ("first-open display and bounded interpolation", checkReadingClock),
+    ("adaptive capture and measured intervals", checkCapturePolicy),
+    ("low angle and narrow calibration", checkLowAngle),
+    ("early bilateral reopening", checkEarlyReopening),
+    ("conflicting eye evidence", checkConflictingEvidence),
+    ("scored manual gates", checkScoredGates),
     ("official update policy", checkReleasePolicy),
     ("turning gaze and manual gates", checkTurns),
     ("one to ten samples and turn expiry", checkManualRuns),

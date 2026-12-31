@@ -70,7 +70,7 @@ struct StatsView: View {
                 } label: {
                     Label(L10n.text("export_csv", controller.language), systemImage: "square.and.arrow.up")
                 }
-                .disabled((report?.summary.recordedMinutes ?? 0) + (report?.missingRecords ?? 0) == 0)
+                .disabled(controller.exporting || (report?.summary.recordedMinutes ?? 0) + (report?.missingRecords ?? 0) == 0)
             }
 
             if range == .custom {
@@ -229,9 +229,10 @@ struct StatsView: View {
         let start = report.startDate.formatted(dateStyle)
         let end = report.endDate.formatted(dateStyle)
         let missing = report.missingRecords
+        let recorded = report.summary.recordedMinutes
         return copy(
-            zh: "\(start) – \(end) · \(missing) 分钟缺测",
-            en: "\(start) – \(end) · \(missing) missing minutes"
+            zh: "\(start) – \(end) · 有记录 \(recorded) 分钟 · 缺测 \(missing) 分钟",
+            en: "\(start) – \(end) · \(recorded) recorded minutes · \(missing) missing"
         )
     }
 

@@ -8,6 +8,7 @@ struct DrylessMacApp: App {
     @AppStorage(DrylessAppearance.key) private var appearance = DrylessAppearance.initial
 
     init() {
+        if let status = OfflineChecks.runIfRequested() { exit(status) }
         if let fixture = ReadmeDemoFixture.fromArguments() {
             _controller = StateObject(
                 wrappedValue: AppController(
@@ -47,6 +48,11 @@ struct DrylessMacApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandMenu("Dryless") {
+                Toggle(controller.language == .zh ? "即时眼部诊断" : "Live eye diagnostics",
+                       isOn: $controller.diagnosticsVisible)
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                Divider()
+
                 Button(controller.cameraIsOnOrStarting ? L10n.text("stop_camera", controller.language) : L10n.text("start_camera", controller.language)) {
                     controller.toggleCamera()
                 }

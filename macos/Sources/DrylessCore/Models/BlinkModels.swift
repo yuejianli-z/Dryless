@@ -12,16 +12,30 @@ public enum Presence: Equatable {
     public var present: Bool { self == .face || self == .person }
 }
 
+public struct EyeScores: Equatable {
+    public let left: Double
+    public let right: Double
+    public init(left: Double, right: Double) {
+        self.left = left
+        self.right = right
+    }
+    public var lower: Double { min(left, right) }
+    public var upper: Double { max(left, right) }
+    public var valid: Bool { (0...1).contains(left) && (0...1).contains(right) }
+}
+
 public struct EyeMeasurement: Equatable {
     public var faceDetected: Bool
     public var eyesTracked: Bool
     public var sideView: Bool
     public var presence: Presence
+    public var scores: EyeScores?
     public var leftOpenness: Double
     public var rightOpenness: Double
 
     public init(faceDetected: Bool, leftOpenness: Double, rightOpenness: Double, eyesTracked: Bool = true,
-                sideView: Bool = false, presence: Presence = .checking) {
+                sideView: Bool = false, presence: Presence = .checking, scores: EyeScores? = nil) {
+        self.scores = scores
         self.faceDetected = faceDetected
         self.eyesTracked = faceDetected && eyesTracked
         self.sideView = sideView
@@ -44,6 +58,10 @@ public struct BlinkDetectionResult: Equatable {
     public var totalBlinks: Int
     public var baseline: Double?
     public var ratio: Double?
+
+    public static func missing(totalBlinks: Int) -> Self {
+        Self(faceDetected: false, state: .absent, blinked: false, totalBlinks: totalBlinks, baseline: nil, ratio: nil)
+    }
 }
 
 public struct MinuteBlinkRecord: Codable, Equatable, Identifiable {

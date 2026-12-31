@@ -13,7 +13,7 @@ RELEASE_DIR="$ROOT_DIR/release"
 if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
   DISPLAY_NAME="Dryless Preview"
   BUNDLE_ID="$BUNDLE_ID.preview"
-  BUILD_VERSION="300.7"
+  BUILD_VERSION="300.8"
   if [[ -z "${DRYLESS_OUTPUT_DIR:-}" ]]; then
     mkdir -p "$ROOT_DIR/dist"
     RELEASE_DIR="$(mktemp -d "$ROOT_DIR/dist/preview.XXXXXX")"
@@ -35,14 +35,17 @@ if [[ -e "$OUTPUT_APP" ]]; then
   echo "Output already exists. Move it aside before packaging." >&2
   exit 1
 fi
-swift build --scratch-path "$WORK_DIR/build" -c release --product "$APP_NAME"
-BUILD_DIR="$(swift build --scratch-path "$WORK_DIR/build" -c release --show-bin-path)"
+BUILD_ROOT="${DRYLESS_BUILD_DIR:-$WORK_DIR/build}"
+swift build --scratch-path "$BUILD_ROOT" -c release --product "$APP_NAME"
+BUILD_DIR="$(swift build --scratch-path "$BUILD_ROOT" -c release --show-bin-path)"
 BUILD_BINARY="$BUILD_DIR/$APP_NAME"
 RESOURCE_BUNDLE="$BUILD_DIR/DrylessMac_DrylessMac.bundle"
 
 test -x "$BUILD_BINARY"
 test -d "$RESOURCE_BUNDLE"
 
+cp -X "$BUILD_BINARY" "$WORK_DIR/stripped"
+BUILD_BINARY="$WORK_DIR/stripped"
 strip -S "$BUILD_BINARY"
 if strings -a "$BUILD_BINARY" | LC_ALL=C grep -E '/Users/|/home/|/var/folders/|/private/var/folders/' >/dev/null; then
   echo "Refusing to package a binary containing a private build path." >&2
@@ -52,6 +55,7 @@ fi
 mkdir -p "$APP_MACOS" "$APP_RESOURCES"
 cp -X "$BUILD_BINARY" "$APP_MACOS/$APP_NAME"
 cp -RX "$RESOURCE_BUNDLE" "$APP_RESOURCES/"
+bash "$ROOT_DIR/script/embed_mediapipe.sh" "$APP_CONTENTS"
 
 ICON_SOURCE="$ROOT_DIR/Sources/DrylessMac/Resources/Icons/desktop-eye-sage.ico"
 ICONSET_DIR="$WORK_DIR/Dryless.iconset"
@@ -108,7 +112,7 @@ plutil -lint "$APP_CONTENTS/Info.plist"
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
-ditto --norsrc "$APP_BUNDLE" "$OUTPUT_APP"
+ditto --norsrc --noextattr "$APP_BUNDLE" "$OUTPUT_APP"
 xattr -cr "$OUTPUT_APP"
 codesign --verify --deep --strict "$OUTPUT_APP"
 printf 'Created %s\n' "$OUTPUT_APP"
