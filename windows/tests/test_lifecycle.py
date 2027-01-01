@@ -19,6 +19,20 @@ import startup
 
 
 class LoginTests(unittest.TestCase):
+    def test_shortcut_verifies_file_identity_not_path_spelling(self):
+        with tempfile.TemporaryDirectory() as root:
+            exe = Path(root) / "Dryless.exe"
+            alias = Path(root) / "Alias.exe"
+            other = Path(root) / "Other.exe"
+            exe.touch()
+            alias.hardlink_to(exe)
+            other.touch()
+            with patch.object(sys, "executable", str(alias)), \
+                    patch.object(startup, "_owned_target", side_effect=[exe, other, None]):
+                self.assertTrue(startup._targets_current_executable("test.lnk"))
+                self.assertFalse(startup._targets_current_executable("test.lnk"))
+                self.assertFalse(startup._targets_current_executable("test.lnk"))
+
     def test_development_preview_and_isolated_profiles_cannot_register(self):
         with patch.object(startup, "_shortcut_path") as lookup, \
                 patch.object(sys, "frozen", True, create=True), \
@@ -47,7 +61,7 @@ class LoginTests(unittest.TestCase):
                 self.assertFalse(startup.is_enabled())
                 self.assertFalse(path.exists())
                 self.assertTrue(startup.set_enabled(True))
-                self.assertEqual(startup._shell_link(path), first)
+                self.assertTrue(startup._shell_link(path).samefile(first))
                 first.rename(second)
                 sys.executable = str(second)
                 self.assertFalse(startup.is_enabled())
@@ -76,12 +90,12 @@ class LoginTests(unittest.TestCase):
                 self.assertTrue(startup.is_enabled())
                 self.assertTrue(startup.set_enabled(True))
                 self.assertFalse(installed.exists())
-                self.assertEqual(startup._shell_link(portable), second)
+                self.assertTrue(startup._shell_link(portable).samefile(second))
                 select.return_value, sys.executable = installed, str(first)
                 self.assertTrue(startup.is_enabled())
                 self.assertTrue(startup.set_enabled(True))
                 self.assertFalse(portable.exists())
-                self.assertEqual(startup._shell_link(installed), first)
+                self.assertTrue(startup._shell_link(installed).samefile(first))
                 # Simulate duplicates left by an older build.
                 sys.executable = str(second)
                 startup._shell_link(portable, write=True)

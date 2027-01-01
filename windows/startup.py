@@ -100,6 +100,12 @@ def _owned_target(path):
     return None
 
 
+def _targets_current_executable(path):
+    # Windows Shell may return a long path for the same 8.3 executable path.
+    target = _owned_target(path)
+    return target is not None and target.samefile(sys.executable)
+
+
 def is_enabled():
     if not is_supported():
         return False
@@ -129,7 +135,7 @@ def set_enabled(enabled):
         temp = path.with_name(f".{uuid4().hex}.lnk")
         try:
             _shell_link(temp, write=True)
-            if _shell_link(temp) != Path(sys.executable):
+            if not _targets_current_executable(temp):
                 return False
             if exists:
                 temp.replace(path)
@@ -140,11 +146,11 @@ def set_enabled(enabled):
                     other.unlink(missing_ok=True)
                 except OSError:
                     # Leave the previous target in effect if switching failed.
-                    if not exists and _owned_target(path) == Path(sys.executable):
+                    if not exists and _targets_current_executable(path):
                         path.unlink(missing_ok=True)
                     return False
         finally:
             temp.unlink(missing_ok=True)
-        return _owned_target(path) == Path(sys.executable) and is_enabled()
+        return _targets_current_executable(path) and is_enabled()
     except (OSError, KeyError):
         return False

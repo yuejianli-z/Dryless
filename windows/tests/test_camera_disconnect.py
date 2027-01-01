@@ -35,8 +35,6 @@ class DisconnectTests(unittest.TestCase):
         self.denied = self.enterContext(patch("camera_access.access_denied", return_value=False))
         self.enterContext(patch("camera_access.camera_interfaces", return_value=True))
         self.enterContext(patch("camera_access.open_capture", return_value=(self.cap, self.frame)))
-        self.enterContext(patch("cv2.VideoCapture", side_effect=AssertionError("Real camera")))
-        self.enterContext(patch("capture_policy.limit_opencv_threads"))
         fake = Mock(blink_count=0, needs_fast_sample=True, _ratio=.9)
 
         def process(frame, **kwargs):
@@ -45,7 +43,16 @@ class DisconnectTests(unittest.TestCase):
 
         fake.process_frame.side_effect = process
         fake.tracking_lost.side_effect = lambda now: setattr(fake, "eye_state", self.ui.EyeState.ABSENT)
-        self.enterContext(patch.dict(sys.modules, blink_detector=SimpleNamespace(BlinkDetector=lambda: fake)))
+        # The shared Qt tests run without OpenCV. Keep capture forbidden even
+        # when the full Windows build has the real module installed.
+        cv = SimpleNamespace(error=RuntimeError,
+                             VideoCapture=Mock(side_effect=AssertionError("Real camera")))
+        policy = Mock(sample_hz=None)
+        policy.should_detect.return_value = True
+        self.enterContext(patch.dict(
+            sys.modules, cv2=cv,
+            capture_policy=SimpleNamespace(CapturePolicy=lambda: policy, limit_opencv_threads=lambda: None),
+            blink_detector=SimpleNamespace(BlinkDetector=lambda: fake)))
         self.alert = self.enterContext(patch.object(self.ui, "AlertManager")).return_value
         self.worker = self.ui.DetectorWorker()
         self.errors, self.samples = [], []
