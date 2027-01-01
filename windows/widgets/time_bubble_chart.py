@@ -16,12 +16,12 @@ import config
 import theme as T
 
 
-# The arc, minute strip, historical points and both keys share one scale.
-COLOR_LOW = "#B87761"
-COLOR_MID = "#A88E60"
+# Shared anchors at 0, 4, 8, 12, 16 and 22/min for the standard reference.
+# Keep the scale fixed across sessions, even when every minute is below 10.
 COLOR_HIGH = "#738E88"
-# Muted terracotta, sand and sage stay separate against the warm card.
-_DARK_RANGE = ("#E39581", "#E1C49A", "#8FC6AC")
+_LIGHT_RANGE = ("#B54D76", "#C55F4C", "#CC7E34", "#B19738", "#8B9E52", COLOR_HIGH)
+_DARK_RANGE = ("#D6648A", "#EF806C", "#F1A452", "#E3C168", "#BACA8B", "#8FC6AC")
+_HIGH_SPAN = 6.
 
 
 def _font(size=12):
@@ -35,18 +35,24 @@ def _blend(a, b, amount):
         (a.red(), a.green(), a.blue()), (b.red(), b.green(), b.blue()))))
 
 
-def _color(value, reference):
-    # A fixed midpoint keeps the same rate comparable across time windows.
-    offset = float(value) - reference
-    strength = min(1., abs(offset) / 6.)
-    low, mid, high = _DARK_RANGE if T.DARK else (COLOR_LOW, COLOR_MID, COLOR_HIGH)
-    return _blend(mid, low if offset < 0 else high, strength)
+def _color(value, reference=16.):
+    colors = _DARK_RANGE if T.DARK else _LIGHT_RANGE
+    rate = max(0., float(value))
+    if rate >= reference:
+        return _blend(colors[-2], colors[-1], (rate - reference) / _HIGH_SPAN)
+    position = rate / reference * (len(colors) - 2)
+    index = int(position)
+    return _blend(colors[index], colors[index + 1], position - index)
 
 
 def _scale(start, end, reference=16.):
     gradient = QLinearGradient(start, 0, end, 0)
-    for offset in (-6, 0, 6):
-        gradient.setColorAt(.5 + offset / 12, _color(reference + offset, reference))
+    ceiling = reference + _HIGH_SPAN
+    segments = len(_LIGHT_RANGE) - 2
+    for i in range(segments + 1):
+        rate = reference * i / segments
+        gradient.setColorAt(rate / ceiling, _color(rate, reference))
+    gradient.setColorAt(1., _color(ceiling, reference))
     return gradient
 
 
@@ -509,11 +515,11 @@ class _BubbleLegend(QWidget):
         p.drawRoundedRect(QRectF(0, 11, width, 6), 3, 3)
         p.setPen(QColor(T.C_TEXT2))
         p.drawText(QRectF(0, 20, width * .43, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   c._tr(f"≤{c._reference-6:g} · 低频", f"≤{c._reference-6:g} · Lower"))
+                   c._tr("0 · 低频", "0 · Lower"))
         p.drawText(QRectF(width / 3, 20, width / 3, 18), Qt.AlignmentFlag.AlignCenter,
-                   f"{c._reference:g}")
+                   f"{(c._reference + _HIGH_SPAN) / 2:g}")
         p.drawText(QRectF(width * .57, 20, width * .43, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   c._tr(f"≥{c._reference+6:g} · 高频", f"≥{c._reference+6:g} · Higher"))
+                   c._tr(f"≥{c._reference+_HIGH_SPAN:g} · 高频", f"≥{c._reference+_HIGH_SPAN:g} · Higher"))
         title = c._tr("面积＝记录时长", "Area = recorded time")
         labels = []
         for value in c._legend_values:

@@ -10,10 +10,10 @@ import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage, QPainter
+from PyQt6.QtGui import QColor, QFontMetricsF, QHelpEvent, QImage, QPainter
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
-from widgets.time_bubble_chart import TimeBubbleChart, _color, COLOR_HIGH
+from widgets.time_bubble_chart import TimeBubbleChart, _color, _scale, COLOR_HIGH
 from widgets.trend_chart import TrendChart
 
 app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyleSheet(GLOBAL_QSS)
@@ -59,6 +59,39 @@ def check_minute_tiles():
           any(' · 5.9 ' in label for _, label in painted))
     QTest.keyClick(chart, Qt.Key.Key_Left)
     check('select zero even with leading empty tiles', chart._selected == 1)
+    chart.deleteLater()
+
+def check_minute_colors():
+    def luma(color):
+        channels = (color.redF(), color.greenF(), color.blueF())
+        return sum(weight * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
+                   for weight, c in zip((.2126, .7152, .0722), channels))
+
+    chart = TrendChart()
+    chart.resize(808, 72)
+    values = [0, 3.6, 6.3, 12.1, 16, 22, None]
+    chart.setData(values)
+    mode = 'dark' if ui.T.DARK else 'light'
+    text = luma(QColor(ui.T.C_TEXT))
+    rows = []
+    for window in (15, 30, 60):
+        chart.setWindow(window)
+        image = chart.grab().toImage()
+        dpr = image.devicePixelRatio()
+        # Sample actual tile fills inside their left edges, away from the digits.
+        row = [image.pixelColor(round((r.left() + 2.5) * dpr), round(r.center().y() * dpr))
+               for r in chart._tiles()[-len(values):]]
+        rows.append([c.name() for c in row])
+        check(f'{mode} {window} minute distinct rates, zero and gap', len(set(rows[-1])) == len(values))
+        check(f'{mode} {window} minute low rates stay distinguishable',
+              row[2].green() - row[1].green() >= 7 and row[3].green() - row[1].green() >= 18)
+        check(f'{mode} {window} minute digit contrast',
+              all((max(text, bg) + .05) / (min(text, bg) + .05) >= 4.5
+                  for bg in map(luma, row[:-1])))
+    check(f'{mode} colour independent of window size', rows[0] == rows[1] == rows[2])
+    stops = _scale(0, 100).stops()
+    check(f'{mode} legend matches chart', len(stops) == 6 and
+          all(_color(position * 22) == color for position, color in stops))
     chart.deleteLater()
 
 def check_digit_positions(lang):
@@ -476,6 +509,7 @@ try:
         c.close();c.deleteLater()
     # Daylight and dark charts deliberately use different high-frequency inks.
     def check_high_ink():
+        check_minute_colors()
         ink = _color(22, 16)
         if ui.T.DARK:
             check('warm high colour', ink.name() == '#8fc6ac' and ink.saturationF() < .30)

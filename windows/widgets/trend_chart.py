@@ -142,7 +142,8 @@ class TrendChart(QWidget):
         p.setFont(T.tabular_font(14 if window == 15 else 12, 600))
         metrics = QFontMetricsF(p.font(), self)
         card = QColor(T.C_CARD)
-        amount = (.20 if T.DARK else .27) if window == 15 else (.23 if T.DARK else .36)
+        # One opacity across all windows so the same minute keeps its colour.
+        amount = .40 if T.DARK else .43
         for slot, rect in enumerate(tiles):
             index = slot-offset
             value = data[index] if 0 <= index < len(data) else None
@@ -152,8 +153,7 @@ class TrendChart(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(T.CONTROL_BORDER), 1))
             else:
-                ink = _color(value, 16)
-                p.setBrush(_blend(card, ink, amount))
+                p.setBrush(_blend(card, _color(value), amount))
                 p.setPen(Qt.PenStyle.NoPen)
             p.drawRoundedRect(rect, radius, radius)
             if selected:
@@ -162,8 +162,7 @@ class TrendChart(QWidget):
                 p.drawRoundedRect(rect, radius, radius)
             if value is not None:
                 label = self._tile_label(value, window)
-                tint = .32 if T.DARK else .12 if window == 15 else 0.
-                p.setPen(_blend(T.C_TEXT, ink, tint))
+                p.setPen(QColor(T.C_TEXT))
                 # Fit only an unusually wide reading, never hide its neighbours.
                 width = metrics.horizontalAdvance(label)
                 if width > rect.width() - 4:
