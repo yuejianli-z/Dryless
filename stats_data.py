@@ -9,7 +9,7 @@ ends. Empty buckets have no total/average, whereas recorded zeroes remain zero.
 
 import math
 import re
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from live_metrics import MIN_VALID_SECONDS
 
@@ -147,6 +147,47 @@ def exposure_minutes(record):
     return seconds / 60 if MIN_VALID_SECONDS <= seconds <= 60 else 0
 
 
+def local_bucket_start(epoch):
+    """Use the same native time-zone rules for saving and charting a minute."""
+    from PyQt6.QtCore import QDateTime, QTimeZone
+
+    instant = QDateTime.fromSecsSinceEpoch(int(epoch), QTimeZone.systemTimeZone())
+    return datetime.fromtimestamp(epoch, timezone(timedelta(seconds=instant.offsetFromUtc())))
+
+
+def _hour_slots(day, records):
+    """Return real local hour boundaries and keys for both sides of a rollback."""
+    # Qt reads Windows time-zone rules without a separate IANA data install.
+    from PyQt6.QtCore import QDate, QTimeZone
+
+    midnight = datetime.combine(day, time.min)
+    zone = QTimeZone.systemTimeZone()
+    first = QDate(day).startOfDay(zone)
+    last = QDate(day + _DAY).startOfDay(zone)
+    seconds = first.secsTo(last)
+    if seconds in (23 * 3600, 25 * 3600):
+        boundaries, keys = [], {}
+        for elapsed in range(0, seconds + 1, 3600):
+            instant = first.addSecs(elapsed)
+            offset = timezone(timedelta(seconds=instant.offsetFromUtc()))
+            dt = instant.toPyDateTime().replace(tzinfo=offset)
+            if elapsed < seconds:
+                keys[dt.hour, dt.isoformat()[-6:]] = len(boundaries)
+                # Ambiguous legacy clocks without offsets count once, in the first hour.
+                keys.setdefault((dt.hour, None), len(boundaries))
+            boundaries.append(dt)
+        # Old or travelling users can have records that don't fit the current
+        # zone's transition. Retain those original wall-clock hours and totals.
+        for row in records:
+            clock = row.get("time")
+            match = _CLOCK.fullmatch(clock) if isinstance(clock, str) else None
+            if match and (int(match[1]), row.get("utc_offset")) not in keys:
+                break
+        else:
+            return boundaries, keys
+    return [midnight + timedelta(hours=h) for h in range(25)], {}
+
+
 def aggregate_periods(days, start, end, grain):
     """Return ``(points, unplaced_count)`` without inventing missing history.
 
@@ -163,12 +204,11 @@ def aggregate_periods(days, start, end, grain):
         raise ValueError("Hour aggregation requires a single selected day")
     points, lookup = [], {}
     if grain == "hour":
-        midnight = datetime.combine(start, time.min)
-        for hour in range(24):
-            beginning = midnight + timedelta(hours=hour)
-            point = _new_point(beginning, beginning + timedelta(hours=1), beginning, False, 1)
+        boundaries, hour_keys = _hour_slots(start, days.get(start, ()))
+        for index, (beginning, following) in enumerate(zip(boundaries, boundaries[1:])):
+            point = _new_point(beginning, following, beginning, False, 1)
             points.append(point)
-            lookup[hour] = point
+            lookup[index] = point
     else:
         exclusive_end = end + _DAY
         current = _period_date(start, grain)
@@ -202,7 +242,8 @@ def aggregate_periods(days, start, end, grain):
                 if match is None:
                     unplaced += record.get("records", 1)
                     continue
-                key = int(match.group(1))
+                hour = int(match.group(1))
+                key = hour_keys.get((hour, record.get("utc_offset")), hour)
             else:
                 key = _period_date(current, grain)
             point = lookup[key]

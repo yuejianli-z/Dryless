@@ -150,19 +150,15 @@ public final class HistoryStore {
     }
 
     public func todayHourly(now: Date = Date(), calendar: Calendar = .current) throws -> [HourlyBlinkStats] {
-        let start = calendar.startOfDay(for: now)
-        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        let records = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < end && $0.rateSeconds > 0 }
-        let grouped = Dictionary(grouping: records) { calendar.component(.hour, from: $0.bucketStart) }
-        return grouped.keys.sorted().map { hour in
-            let samples = grouped[hour, default: []]
-            let values = samples.compactMap(\.blinks)
-            let total = values.reduce(0, +)
+        let day = try report(from: now, through: now, grain: .hour, calendar: calendar)
+        return day.periods.enumerated().compactMap { slot, period in
+            guard let total = period.totalBlinks, let rate = period.averageRate else { return nil }
             return HourlyBlinkStats(
-                hour: hour,
-                averageRate: weightedRate(total: total, records: samples) ?? 0,
+                hour: calendar.component(.hour, from: period.start),
+                averageRate: rate,
                 totalBlinks: total,
-                recordedMinutes: values.count
+                recordedMinutes: period.recordedMinutes,
+                slot: slot
             )
         }
     }

@@ -152,19 +152,20 @@ public struct DailyBlinkStats: Equatable, Identifiable {
 }
 
 public struct HourlyBlinkStats: Equatable, Identifiable {
+    public let id: Int
     public var hour: Int
     public var averageRate: Double
     public var totalBlinks: Int
     public var recordedMinutes: Int
 
-    public init(hour: Int, averageRate: Double, totalBlinks: Int, recordedMinutes: Int) {
+    public init(hour: Int, averageRate: Double, totalBlinks: Int, recordedMinutes: Int, slot: Int? = nil) {
+        self.id = slot ?? hour
         self.hour = hour
         self.averageRate = averageRate
         self.totalBlinks = totalBlinks
         self.recordedMinutes = recordedMinutes
     }
 
-    public var id: Int { hour }
 }
 
 public enum HistoryGrain: String, CaseIterable, Equatable, Identifiable {

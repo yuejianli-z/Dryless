@@ -217,6 +217,7 @@ class WorkerTest(unittest.TestCase):
                 for sound in (False, True):
                     with self.subTest(sound=sound):
                         worker = self.ui.DetectorWorker()
+                        worker._session_start = stamp.timestamp()
                         worker._alert = alert.AlertManager()
                         worker.setSoundEnabled(sound)
                         levels = []
@@ -244,7 +245,7 @@ class WorkerTest(unittest.TestCase):
                                     self.assertTrue(starts.wait(2))
                                     starts.clear()
                                 for minute in live["completed"]:
-                                    worker._save_minute(str(sound), minute, stamp)
+                                    worker._save_minute(str(sound), minute)
                             worker._alert.stop()
                         self.assertEqual(levels, [0] * 7)
                         self.assertEqual(len(played), 7 if sound else 0)

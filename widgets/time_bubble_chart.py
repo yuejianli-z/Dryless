@@ -197,6 +197,10 @@ class TimeBubbleChart(QWidget):
     def _period_label(self, row):
         start, end = row["start"], row["end"] - timedelta(microseconds=1)
         if self._grain == "hour":
+            if start.tzinfo:
+                # Show the offset on transition days, including the repeated hour.
+                local_end = row["end"].astimezone(start.tzinfo)
+                return f"{start:%Y-%m-%d %H:%M} — {local_end:%H:%M} (UTC{start.isoformat()[-6:]})"
             return f"{start:%Y-%m-%d %H:%M} — {row['end']:%H:%M}"
         if self._grain == "day":
             return f"{start:%Y-%m-%d}"

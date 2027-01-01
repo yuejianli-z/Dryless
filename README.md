@@ -49,7 +49,8 @@ platform. You choose when to open the release page and download it.
    resets. Preview all three levels with Polite, Sharp, Ding, or Blip.
 4. In **Stats**, choose a date range and group records by hour, day, week, or
    month. The average is the total number of blinks divided by tracked minutes.
-   Use **Export CSV** to save a copy of the records.
+   When clocks turn back, UTC offsets distinguish the repeated hour. Once the
+   selected range has loaded, use **Export CSV** to save its records.
 
 After 20 minutes of continuous presence, a short break prompt takes priority
 over blink reminders. Tracking continues during the prompt.

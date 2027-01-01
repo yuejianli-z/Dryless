@@ -263,6 +263,9 @@ func checkCalendarHours() throws {
         let report = try store.report(from: start, through: start, grain: .hour, calendar: calendar)
         try expect(report.periods.count == hours, "Calendar day must contain \(hours) hours")
         try expect(report.periods.compactMap(\.totalBlinks) == Array(1...hours), "Every hour is included once")
+        let summary = try store.todayHourly(now: start, calendar: calendar)
+        try expect(summary.map(\.totalBlinks) == Array(1...hours) && Set(summary.map(\.id)).count == hours,
+                   "The hourly summary keeps both occurrences of the repeated hour")
     }
 }
 

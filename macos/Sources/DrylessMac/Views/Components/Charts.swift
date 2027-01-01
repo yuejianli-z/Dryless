@@ -192,7 +192,11 @@ struct HistoryTrendChart: View, Equatable {
     private func detailPeriodLabel(_ period: HistoryPeriod) -> String {
         if Calendar.current.isDate(period.start, inSameDayAs: period.end.addingTimeInterval(-1)) {
             if Calendar.current.component(.hour, from: period.start) != 0 || period.end.timeIntervalSince(period.start) <= 3_600 {
-                return period.start.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).locale(L10n.locale(language)))
+                let label = period.start.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).locale(L10n.locale(language)))
+                guard periods.count == 25 else { return label }
+                let offset = Calendar.current.timeZone.secondsFromGMT(for: period.start) / 60
+                let sign = offset < 0 ? "-" : "+"
+                return label + String(format: " (UTC%@%02d:%02d)", sign, abs(offset) / 60, abs(offset) % 60)
             }
             return period.start.formatted(.dateTime.year().month().day().locale(L10n.locale(language)))
         }
@@ -205,8 +209,8 @@ struct HistoryTrendChart: View, Equatable {
         guard let period else { return "" }
         let first = periods.first?.start ?? period.start
         let last = periods.last?.end ?? period.end
-        let days = Calendar.current.dateComponents([.day], from: first, to: last).day ?? 0
-        if days == 0 {
+        if period.end.timeIntervalSince(period.start) <= 3600 &&
+            Calendar.current.isDate(first, inSameDayAs: last.addingTimeInterval(-1)) {
             return period.start.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).locale(L10n.locale(language)))
         }
         return period.start.formatted(.dateTime.month(.abbreviated).day().locale(L10n.locale(language)))

@@ -18,7 +18,6 @@ import math
 import threading
 from collections import deque
 
-from datetime import datetime
 from uuid import uuid4
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -38,6 +37,7 @@ from microbreak import MicrobreakController
 from person_presence import PresenceTracker
 from blink_motion import EyeState, MonitorStatus, OpenEyeClock
 from live_metrics import ObservedBlinkWindows
+from stats_data import local_bucket_start
 import history_store
 from i18n import t
 
@@ -214,7 +214,8 @@ class DetectorWorker(QThread):
                 self._alert.check_and_alert(effective)
         return level, micro
 
-    def _save_minute(self, session_id, minute, stamp):
+    def _save_minute(self, session_id, minute):
+        stamp = local_bucket_start(self._session_start + minute.index * 60)
         history_store.append_minute_async(
             minute.blinks, minute.index, stamp, minute.valid_seconds,
             on_commit=self.minuteCommitted.emit, on_error=self.historyError.emit,
@@ -359,8 +360,7 @@ class DetectorWorker(QThread):
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)
-                    stamp = datetime.fromtimestamp(self._session_start + minute.index * 60)
-                    self._save_minute(session_id, minute, stamp)
+                    self._save_minute(session_id, minute)
                 if live['completed']:
                     minute_counts = tuple(self._minute_history)
                     minute_exposure = tuple(self._minute_valid_history)
@@ -426,8 +426,7 @@ class DetectorWorker(QThread):
             try:
                 if windows is not None:
                     for minute in windows.finish():
-                        stamp = datetime.fromtimestamp(self._session_start + minute.index * 60)
-                        self._save_minute(session_id, minute, stamp)
+                        self._save_minute(session_id, minute)
             finally:
                 history_store.shutdown()
 

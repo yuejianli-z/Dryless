@@ -175,17 +175,21 @@ def read_summary(start, end, all_days=False):
         # of one saved minute. No invented exposure is persisted or exported.
         hour = ("CASE WHEN clock GLOB '[01][0-9]:[0-5][0-9]' OR clock GLOB '2[0-3]:[0-5][0-9]'"
                 " THEN substr(clock,1,2)||':00' ELSE '' END" if start == end else "''")
+        # Distinguish both occurrences of a repeated local hour without changing
+        # old rows, CSV columns or the covering-index query for longer ranges.
+        offset = ("CASE WHEN substr(bucket_start,-6,1) IN ('+','-') THEN substr(bucket_start,-6) END"
+                  if start == end else "NULL")
         sql = f"""
-            SELECT day, {hour} AS hh, SUM(blinks),
+            SELECT day, {hour} AS hh, {offset} AS utc_offset, SUM(blinks),
                    SUM(CASE WHEN blinks IS NULL THEN 0 ELSE COALESCE(valid_seconds,60) END),
                    COUNT(*), COUNT(*)-COUNT(blinks), COUNT(*)-COUNT(valid_seconds)
             FROM minutes WHERE day BETWEEN ? AND ?
-            GROUP BY {'day, hh' if start == end else 'day'} ORDER BY day
+            GROUP BY {'day, hh, utc_offset' if start == end else 'day'} ORDER BY day
         """
-        for day, clock, blinks, seconds, count, missing, legacy in db.execute(
+        for day, clock, utc_offset, blinks, seconds, count, missing, legacy in db.execute(
                 sql, (start.isoformat(), end.isoformat())):
             days.setdefault(date.fromisoformat(day), []).append({
-                "time": clock, "blinks": blinks, "minutes": seconds / 60,
+                "time": clock, "utc_offset": utc_offset, "blinks": blinks, "minutes": seconds / 60,
                 "records": count, "missing": missing, "legacy": legacy,
             })
         return days, earliest, migration[0] if migration else 0, import_error

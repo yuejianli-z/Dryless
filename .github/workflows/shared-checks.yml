@@ -41,6 +41,7 @@ jobs:
           tests/test_camera_access.py
           tests/test_chart_label_layout.py
           tests/test_history_store.py
+          tests/test_hourly_history.py
           tests/test_live_metrics.py
           tests/test_microbreak.py
           tests/test_open_eye_clock.py
