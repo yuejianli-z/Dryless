@@ -1,33 +1,35 @@
-# Cross-platform README Assets
+# 文档图片与授权 · Documentation images and credits
 
-These files support the README and offline checks. Neither app loads this portrait during normal monitoring.
+## 简体中文
 
-## Shared portrait
+### 人像来源
 
-- `shared/readme-demo-person-original.jpg`: original portrait used to crop and
-  annotate the README-only monitoring illustration.
-- `shared/readme-demo-person-16x9-crop.jpg`: the 16:9 crop used for the macOS
-  documentation preview, the Windows visual regression suite and the Mac model check.
+示例照片 [Woman looking at the camera](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo) 由 Marek Pospisil 发布于 Unsplash，适用 [Unsplash 许可](https://unsplash.com/license)。该许可允许免费修改、商用和非商用，无需署名。Dryless 在文档中保留作者和来源。请勿单独销售未经修改的照片，也不要用它搭建与 Unsplash 竞争的图片服务。
 
-Source: [Woman looking at the camera](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)
-by Marek Pospisil on Unsplash, published under the
-[Unsplash License](https://unsplash.com/license). The license permits free
-commercial and non-commercial use and modification; attribution is not
-required, but this source credit should remain with README material. Do not
-sell the unmodified image separately or use it to create a competing image
-service.
+- [原图](shared/readme-demo-person-original.jpg) 用于裁切和标注监测页示例。
+- [横向裁切图](shared/readme-demo-person-16x9-crop.jpg) 用于 macOS 文档预览、Windows 界面回归测试和 Mac 模型检查。
 
-## README integration notes
+### 界面图片
 
-1. Use the portrait only for documentation and offline checks. Do not bundle it into the Windows
-   or macOS runtime and do not use it as a camera fallback.
-2. Keep a front-facing, webcam-like composition where the face fills the frame
-   and both eyes remain unobscured.
-3. Landmarks must follow the actual eyelids after the final crop. Use small,
-   restrained sage-green nodes and thin lines; avoid a generic oval overlay.
-4. Keep the source attribution and Unsplash License link next to the final
-   README images or in the repository asset-credit section.
+[Windows](../images/windows/) 和 [macOS](../images/macos/) 各展示监测、统计、设置三个页面，均有简体中文和英文版本。监测页中的人像来自上述照片。两端都不展示用户的私人摄像头画面。
 
-## Final interface screenshots
+- 照片仅用于文档和离线测试。应用包不包含示例人像，正常监测或摄像头不可用时都不会加载它。
+- 最终裁切应呈现自然的正面取景，脸部占画面主要区域，双眼无遮挡。标记沿实际眼睑轮廓绘制，使用小号灰绿色节点和细线，避免用通用椭圆代替。
+- 请在 README 的图片旁或图片授权章节保留作者、来源和许可链接。
 
-`docs/images/windows/` and `docs/images/macos/` contain the twelve final native-app screenshots: Monitor, Stats, and Settings in English and Simplified Chinese. The monitoring screenshots use the credited portrait above; the other UI is captured from each platform's app.
+## English
+
+### Portrait credit
+
+Marek Pospisil published [Woman looking at the camera](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo) on Unsplash under the [Unsplash License](https://unsplash.com/license). The license allows free commercial and non-commercial use and modification. Attribution is optional. Dryless keeps the credit with the documentation. Do not sell the unmodified photo separately or use it to build a competing image service.
+
+- The [original portrait](shared/readme-demo-person-original.jpg) provides the source for cropping and annotating the Monitor example.
+- The [widescreen crop](shared/readme-demo-person-16x9-crop.jpg) supports the macOS documentation preview, Windows visual regression tests and Mac model checks.
+
+### Interface images
+
+[Windows](../images/windows/) and [macOS](../images/macos/) each show Monitor, Stats and Settings in Simplified Chinese and English. Monitor previews use the credited portrait. Neither set contains private camera footage.
+
+- Use the portrait only for documentation and offline tests. Keep it out of app packages. Neither app loads it during monitoring or when a camera is unavailable.
+- Keep the face prominent and both eyes unobscured in a natural front-facing crop. After cropping, align small sage-green points and thin lines with the actual eyelids. Avoid a generic oval overlay.
+- Keep the photographer’s name, source and license link beside the README images or in the image credits.
