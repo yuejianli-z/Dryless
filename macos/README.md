@@ -31,6 +31,10 @@ swift run DrylessCoreChecks
 
 Core checks use synthetic observations, timestamps, release metadata and temporary stores. They cover gaze transitions, timing gates, sound decisions, rolling and fixed-minute denominators, weighted history, migration and settings.
 
+Run `bash script/check_audio.sh` to replay 1,321 observations at 20 Hz with reminders enabled and disabled in separate temporary profiles. The test sets each player’s volume to zero. Both runs must retain seven blinks in memory and on disk. Add `--bulk` to preload 86,400 history rows. The test exercises scheduling and persistence, not human blink accuracy or audible output.
+
+Audio preparation and playback run outside the main actor. Cancelling a cue invalidates pending playback. History writes, report reads and CSV exports share a serial background queue. Normal shutdown drains pending writes. Hourly charts follow local midnight boundaries, including both occurrences of a repeated hour.
+
 For the full camera pipeline use a packaged app. A plain SwiftPM build has no embedded Tasks library. Packaging extracts just the arm64 library from the pinned distribution. Set `DRYLESS_MEDIAPIPE_WHEEL` to a local copy of `mediapipe-0.10.33-py3-none-macosx_11_0_arm64.whl` to package offline. Otherwise the packaging step downloads it from PyPI. The script checks the wheel, library, model and license digests before signing. The C declarations and ONNX offsets are version-specific.
 
 For a separate preview, run the following from `macos/`.
@@ -40,12 +44,14 @@ out="$(mktemp -d)"
 DRYLESS_PREVIEW=1 DRYLESS_OUTPUT_DIR="$out" bash script/package_release.sh 0.3.0
 app="$out/Dryless Preview.app"
 "$app/Contents/MacOS/DrylessMac" --model-check ../docs/readme-assets/shared/readme-demo-person-16x9-crop.jpg
-bash script/archive_app.sh "$app" "$out/Preview.zip"
+bash script/archive_app.sh "$app" "$out/Preview.dmg"
 ```
 
 The preview has its own bundle identifier and stores settings and history in `~/Library/Application Support/Dryless Preview`. Leave `DRYLESS_DATA_DIR` unset or point it to an empty test directory. The standard app uses `~/Library/Application Support/Dryless`. The development helper `script/build_and_run.sh` stages and opens a standard local build.
 
-For a standard build, use a new output directory and omit `DRYLESS_PREVIEW`. The script ad-hoc signs and verifies the bundle for the host architecture. It refuses to replace an existing app. The older checked-in app under `release/` is separate from the 0.3.0 source. Developer ID signing and notarization remain distribution steps.
+For a standard build, use a new output directory and omit `DRYLESS_PREVIEW`. The script ad-hoc signs and verifies the bundle for the host architecture. It refuses to replace an existing app. To create a distribution image after the release commit has been confirmed, run `bash script/archive_app.sh "$out/Dryless.app" "$out/Dryless-0.3.0-macOS-arm64.dmg"` with the signed app. The script verifies the mounted read-only image and the Applications shortcut. It refuses to overwrite an existing image. Install by dragging Dryless into Applications after quitting any running copy. Settings and history live outside the bundle. Verify Developer ID signing, notarization and Gatekeeper separately before public distribution.
+
+The older checked-in app under `release/` is separate from the 0.3.0 source. Developer ID signing and notarization remain distribution steps.
 
 ## Offline evaluation
 
@@ -59,7 +65,7 @@ python3 script/eyeblink8.py "$DATASET" --app "$app" --output "$out/mac.json" --w
 
 ## Version checks and demo
 
-Standard versioned builds can check the [official latest release](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) at most once per 24 hours automatically while the app window is active. Settings lets you opt out or check manually. Previews check only on request. The check requires a stable version tag, a matching project link and a nonempty, uploaded `Dryless-X.Y.Z-macOS-arm64.zip` with the corresponding GitHub download URL before offering an update. It sends no camera input or history. Opening the release page is a user action. Dryless never downloads or installs an update.
+Standard versioned builds can check the [official latest release](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) at most once per 24 hours automatically while the app window is active. Settings lets you opt out or check manually. Previews check only on request. The check requires a stable version tag, a matching project link and a nonempty, uploaded `Dryless-X.Y.Z-macOS-arm64.dmg` with the corresponding GitHub download URL before offering an update. It sends no camera input or history. Opening the release page is a user action. Dryless never downloads or installs an update.
 
 For documentation, launch the preview executable with `--readme-demo`, `--readme-demo-language zh` or `en`, and `--readme-demo-image` followed by the path to the [credited portrait](../docs/readme-assets/README.md). Set `DRYLESS_DEMO_PAGE` to `monitor`, `stats` or `settings`. This mode uses a temporary history and a fixed overlay, disables camera acquisition and update checks, and keeps the portrait outside the app.
 

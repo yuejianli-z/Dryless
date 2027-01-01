@@ -9,6 +9,7 @@ struct StatsView: View {
     @State private var requestedGrain: HistoryGrain = .automatic
     @State private var startDate = Calendar.current.date(byAdding: .day, value: -29, to: Date()) ?? Date()
     @State private var endDate = Date()
+    @State private var reloadTask: Task<Void, Never>?
     @State private var report: HistoryReport?
     @State private var sessionWindow: SessionWindow = .automatic
 
@@ -30,7 +31,7 @@ struct StatsView: View {
             applyRange(range)
             reload()
         }
-        .onDisappear { eligibleReport = nil }
+        .onDisappear { reloadTask?.cancel(); eligibleReport = nil }
         .onChange(of: range) { _, newValue in
             applyRange(newValue)
             reload()
@@ -266,23 +267,38 @@ struct StatsView: View {
             startDate = calendar.date(from: calendar.dateComponents([.year], from: today)) ?? today
             let nextYear = calendar.date(byAdding: .year, value: 1, to: startDate) ?? today
             endDate = calendar.date(byAdding: .day, value: -1, to: nextYear) ?? today
-        case .all:
-            if let bounds = controller.historyBounds() {
-                startDate = bounds.lowerBound
-                endDate = bounds.upperBound
-            } else {
-                startDate = today
-                endDate = today
-            }
-        case .custom:
+        case .all, .custom:
             break
         }
     }
 
     private func reload() {
-        report = controller.historyReport(from: startDate, through: endDate, grain: requestedGrain)
-        // A newly selected report starts a fresh dwell, and partial minutes don't count as full ones.
-        eligibleReport = (report?.summary.validSeconds ?? 0) >= 20 * 60 ? UUID() : nil
+        reloadTask?.cancel()
+        eligibleReport = nil
+        let all = range == .all
+        let (start, end, grain) = (startDate, endDate, requestedGrain)
+        reloadTask = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            do {
+                let result = try await controller.readHistory { store in
+                    let bounds = all ? try store.dateBounds() : nil
+                    return try store.report(from: bounds?.lowerBound ?? start,
+                                            through: bounds?.upperBound ?? end, grain: grain)
+                }
+                guard !Task.isCancelled else { return }
+                if all {
+                    startDate = result.startDate
+                    endDate = result.endDate
+                }
+                report = result
+                controller.historyError = nil
+                eligibleReport = result.summary.validSeconds >= 20 * 60 ? UUID() : nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                report = nil
+                controller.historyError = error.localizedDescription
+            }
+        }
     }
 
     private func grainTitle(_ grain: HistoryGrain) -> String {

@@ -53,7 +53,7 @@ public struct GitHubRelease: Decodable {
         }
 
         // A release can be published while only the other platform's files are ready.
-        let name = "Dryless-\(number)-macOS-arm64.zip"
+        let name = "Dryless-\(number)-macOS-arm64.dmg"
         let url = "https://github.com/yuejianli-z/Dryless/releases/download/v\(number)/\(name)"
         let release = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let assets = release?["assets"] as? [Any] ?? []

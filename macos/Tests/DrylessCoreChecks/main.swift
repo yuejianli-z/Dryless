@@ -249,6 +249,23 @@ func checkMicrobreakTimingAndFaceGrace() throws {
     try expect(result.presenceSeconds == 0 && !result.isActive, "Pause should reset microbreak accumulation")
 }
 
+func checkCalendarHours() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/New_York")!
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = HistoryStore(storageDirectory: root)
+    for (month, day, hours) in [(3, 8, 23), (6, 1, 24), (11, 1, 25)] {
+        let start = calendar.date(from: DateComponents(year: 2026, month: month, day: day))!
+        for i in 0..<hours {
+            try store.appendMinute(blinks: i + 1, minuteStart: start.addingTimeInterval(Double(i * 3600 + 3540)))
+        }
+        let report = try store.report(from: start, through: start, grain: .hour, calendar: calendar)
+        try expect(report.periods.count == hours, "Calendar day must contain \(hours) hours")
+        try expect(report.periods.compactMap(\.totalBlinks) == Array(1...hours), "Every hour is included once")
+    }
+}
+
 func checkHistoryWeightedAggregationAndMissingValues() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let store = HistoryStore(storageDirectory: root)
@@ -400,6 +417,7 @@ let checks: [(String, () throws -> Void)] = [
     ("closure confirmation", checkClosureConfirmation),
     ("live rate and minute buckets", checkLiveRateAndMinuteBuckets),
     ("microbreak timing", checkMicrobreakTimingAndFaceGrace),
+    ("calendar hours", checkCalendarHours),
     ("history aggregation", checkHistoryWeightedAggregationAndMissingValues),
     ("legacy Mac history", checkLegacyMacHistoryMigration),
     ("Windows history and bad files", checkWindowsHistoryAndBadFileProtection),

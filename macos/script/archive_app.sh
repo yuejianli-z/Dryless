@@ -2,18 +2,27 @@
 set -euo pipefail
 # Finder can attach metadata in Documents. Stage and verify a clean copy again.
 app="$1"
-zip="$2"
+dmg="$2"
 name="$(basename "$app")"
 [[ "$name" == 'Dryless.app' || "$name" == 'Dryless Preview.app' ]]
-[[ -d "$app" && "$zip" == *.zip && ! -e "$zip" ]]
+[[ -d "$app" && "$dmg" == *.dmg && ! -e "$dmg" ]]
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+cleanup() {
+    if mount | grep -Fq " on $tmp/check ("; then
+        hdiutil detach "$tmp/check" || return 1
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 mkdir -p "$tmp/stage" "$tmp/check"
 ditto --norsrc --noextattr "$app" "$tmp/stage/$name"
 codesign --verify --deep --strict "$tmp/stage/$name"
-ditto -c -k --norsrc --noextattr --keepParent "$tmp/stage/$name" "$tmp/candidate.zip"
-unzip -tq "$tmp/candidate.zip"
-ditto -x -k "$tmp/candidate.zip" "$tmp/check"
+ln -s /Applications "$tmp/stage/Applications"
+hdiutil create -quiet -fs HFS+ -format UDZO -volname "${name%.app}" \
+    -srcfolder "$tmp/stage" "$tmp/candidate.dmg"
+hdiutil verify "$tmp/candidate.dmg"
+hdiutil attach -readonly -nobrowse -mountpoint "$tmp/check" "$tmp/candidate.dmg"
+[[ "$(readlink "$tmp/check/Applications")" == /Applications ]]
 contents="$tmp/check/$name/Contents"
 codesign --verify --deep --strict --verbose=2 "$tmp/check/$name"
 plutil -lint "$contents/Info.plist"
@@ -25,6 +34,7 @@ for executable in "$contents/MacOS/DrylessMac" "$contents/Frameworks/libmediapip
         exit 1
     fi
 done
-cp -nX "$tmp/candidate.zip" "$zip"
-cmp "$zip" "$tmp/candidate.zip"
-shasum -a 256 "$zip"
+hdiutil detach "$tmp/check"
+cp -nX "$tmp/candidate.dmg" "$dmg"
+cmp "$dmg" "$tmp/candidate.dmg"
+shasum -a 256 "$dmg"

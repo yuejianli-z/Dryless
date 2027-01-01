@@ -46,6 +46,7 @@ public final class HistoryStore {
         var isLegacy: Bool
     }
 
+    public var storageDirectory: URL { fileURL.deletingLastPathComponent() }
     private let fileURL: URL
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
@@ -221,14 +222,6 @@ public final class HistoryStore {
             while cursor < records.count && records[cursor].bucketStart < endDate { cursor += 1 }
             return Array(records[first..<cursor])
         }
-        if grain == .hour {
-            return (0..<24).map { hour in
-                let hourStart = calendar.date(byAdding: .hour, value: hour, to: start) ?? start
-                let hourEnd = calendar.date(byAdding: .hour, value: 1, to: hourStart) ?? hourStart.addingTimeInterval(3_600)
-                return makePeriod(recordsBefore(hourEnd), start: hourStart, end: hourEnd, naturalStart: hourStart, isPartial: false, calendar: calendar)
-            }
-        }
-
         let rangeEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
         var naturalStart = periodStart(containing: start, grain: grain, calendar: calendar)
         var periods: [HistoryPeriod] = []
@@ -283,6 +276,7 @@ public final class HistoryStore {
     private func nextPeriod(after date: Date, grain: HistoryGrain, calendar: Calendar) -> Date {
         let component: Calendar.Component
         switch grain {
+        case .hour: component = .hour
         case .week: component = .weekOfYear
         case .month: component = .month
         default: component = .day

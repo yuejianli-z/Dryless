@@ -64,7 +64,7 @@ public struct BlinkDetectionResult: Equatable {
     }
 }
 
-public struct MinuteBlinkRecord: Codable, Equatable, Identifiable {
+public struct MinuteBlinkRecord: Sendable, Codable, Equatable, Identifiable {
     public var bucketStart: Date
     public var blinks: Int?
     public var validSeconds: Double?

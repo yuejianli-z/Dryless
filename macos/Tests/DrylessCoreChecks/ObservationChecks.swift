@@ -247,9 +247,13 @@ func checkReleasePolicy() throws {
         guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
         return try? GitHubRelease.availability(data, localVersion: local, stable: stable)
     }
-    let filename = "Dryless-0.3.1-macOS-arm64.zip"
+    let filename = "Dryless-0.3.1-macOS-arm64.dmg"
     let download = "https://github.com/yuejianli-z/Dryless/releases/download/v0.3.1/" + filename
     let mac: [String: Any] = ["name": filename, "state": "uploaded", "size": 1024, "browser_download_url": download]
+    var old = mac
+    old["name"] = filename.replacingOccurrences(of: ".dmg", with: ".zip")
+    old["browser_download_url"] = download.replacingOccurrences(of: ".dmg", with: ".zip")
+    try expect(checkAssets([old]) == .missingPackage, "A ZIP alone is not an installable DMG")
     try expect(checkAssets(nil) == .missingPackage, "A newer tag without Mac assets must not prompt")
     try expect(checkAssets(nil, local: "0.3.1") == .current && checkAssets([], local: "0.4.0") == .current,
                "Already current or newer installs need no Mac package")

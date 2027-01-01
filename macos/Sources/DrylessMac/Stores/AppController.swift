@@ -21,6 +21,7 @@ final class AppController: ObservableObject {
 
     let settingsStore: SettingsStore
     let historyStore: HistoryStore
+    private let historyQueue = DispatchQueue(label: "Dryless.history", qos: .utility)
     let camera: CameraService
     let readmeDemo: ReadmeDemoFixture?
 
@@ -267,23 +268,24 @@ final class AppController: ObservableObject {
         alerts.stopPreview()
     }
 
-    func historyBounds() -> ClosedRange<Date>? {
-        do {
-            historyError = nil
-            return try historyStore.dateBounds()
-        } catch {
-            historyError = error.localizedDescription
-            return nil
+    private func persist(_ record: MinuteBlinkRecord) {
+        let directory = historyStore.storageDirectory
+        historyQueue.async { [weak self] in
+            do { try HistoryStore(storageDirectory: directory).appendMinute(record) }
+            catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async { [weak self] in self?.historyError = message }
+            }
         }
     }
 
-    func historyReport(from start: Date, through end: Date, grain: HistoryGrain) -> HistoryReport? {
-        do {
-            historyError = nil
-            return try historyStore.report(from: start, through: end, grain: grain)
-        } catch {
-            historyError = error.localizedDescription
-            return nil
+    // Queue reads behind pending writes, including the minute that triggered a reload.
+    func readHistory<T>(_ read: @escaping (HistoryStore) throws -> T) async throws -> T {
+        let directory = historyStore.storageDirectory
+        return try await withCheckedThrowingContinuation { continuation in
+            historyQueue.async {
+                continuation.resume(with: Result { try read(HistoryStore(storageDirectory: directory)) })
+            }
         }
     }
 
@@ -300,13 +302,12 @@ final class AppController: ObservableObject {
             return
         }
 
-        let snapshot = historyStore.exportSnapshot()
         Task {
             defer { exporting = false }
             do {
-                try await Task.detached(priority: .utility) {
+                try await readHistory { snapshot in
                     try snapshot.exportCSV(from: start, through: end, to: url)
-                }.value
+                }
                 exportResult = .saved(url.lastPathComponent)
             } catch {
                 exportResult = .failed(error.localizedDescription)
@@ -325,6 +326,8 @@ final class AppController: ObservableObject {
     func shutdown() {
         alerts.cancelAll()
         camera.stop()
+        if liveWindow != nil { endSession() }
+        historyQueue.sync {} // Drain pending minutes only on application termination.
     }
 
     private func beginSession() {
@@ -360,7 +363,7 @@ final class AppController: ObservableObject {
         watchdog = nil
         cues = CuePolicy()
         for minute in liveWindow?.finish() ?? [] {
-            do { try historyStore.appendMinute(minute) } catch { historyError = error.localizedDescription }
+            persist(minute)
             snapshot.recentMinutes.append(minute)
         }
         liveWindow = nil
@@ -411,12 +414,7 @@ final class AppController: ObservableObject {
             return
         }
         for record in live.completedMinutes {
-            do {
-                try historyStore.appendMinute(record)
-            } catch {
-                // A failed disk write must not clear the live rate or suppress alerts.
-                historyError = error.localizedDescription
-            }
+            persist(record)
         }
 
         display.update(at: nowUptime, state: result.state, rate: live.rate)
