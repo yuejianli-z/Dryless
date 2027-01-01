@@ -83,7 +83,9 @@ cell means fewer than 30 seconds of usable tracking or no record. A **0**
 means Dryless had enough data and counted no blinks. The average divides
 total blinks by tracked time across qualifying minutes. A given rate keeps
 the same colour across time ranges. Values above 20 blinks/min
-keep their actual numbers and share the last colour.
+keep their actual numbers and share the last colour. On Windows the colour
+fills the cell. On macOS it marks the tip of each bar. Taller bars indicate
+more blinks per minute.
 
 ### Windows controls
 
@@ -128,6 +130,9 @@ They contain no private camera footage.
 <img src="docs/images/windows/settings-en.png" alt="Dryless Windows Settings" width="100%">
 
 ### macOS
+
+These screenshots show the previous release. The minute chart and settings
+have changed in the local preview.
 
 #### Monitor
 

@@ -87,8 +87,9 @@ between the main window and the system menu.
   zero with `<0.1`. The ring shows a start dot for zero and no dot for missing data.
 - Use the unrounded rate for colour in the strip, ring, historical bubbles
   and key. Interpolate the sRGB channels linearly between the anchors below.
-  Both themes use the same fills. Only colour saturates at 20. The ring still
-  spans 0–40 and the text retains the measured rate.
+  Use the same colours in both themes. Windows fills each cell and macOS
+  colours the top 4 pt of a bar whose height represents the rate. Colour
+  saturates at 20. The ring spans 0–40 and the text retains the measured rate.
 
 | Blinks/min | 0 | 1 | 3 | 4.5 | 6 | 7.5 | 9 | 11 | 12 | 15 | 20+ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -169,7 +170,7 @@ Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统�
 - 默认永久保留历史，也可选含今天在内的 30 或 90 个自然日。停存时照常监测。缩短保留期和清空历史前需要确认，不删除已导出的 CSV。
 - 自动窗口按完整分钟格数切换，第 16 格切到 30 分钟，第 31 格切到 60 分钟，缺失格也占时间。窗口均值按合格分钟的有效时长加权。滚动与固定分钟统计都修正 30 秒边界 10 纳秒以内的浮点误差。
 - 闭眼休息时，最近 60 秒仍有至少 30 秒有效记录就保留频率。实测零值有数字和圆环起点，缺失为空框。点选显示一位小数或“无记录”。格宽至少 18 个逻辑单位且放得下时显示至多一位小数，否则取整。极小的正均值显示为 `<0.1`，避免误读为零。
-- 分钟格、圆环、统计气泡和图例都按未取整的频率使用上表色阶。两个主题使用相同的填色。20 次/分以上只限制颜色，保留原有数值和 0–40 的圆环刻度。
+- 分钟格、圆环、统计气泡和图例都按未取整的频率使用上表色阶。两个主题使用相同的色值。Windows 填满整格，macOS 用柱高表示频率，仅在顶部 4 pt 着色。20 次/分以上只限制颜色，保留原有数值和 0–40 的圆环刻度。
 
 - 隐藏预览、暂停提醒、静音和关闭摄像头是四个独立操作。
 - 优先检测人脸，侧视时眼部读数可靠则显示“侧视监测中”。持续未识别到人脸时才低频检测人形，区分“正在确认在场状态”“在场，未见正脸”和“未检测到人”。仅确认有人在场时，微休息继续计时，这段时间不计入眨眼监测的有效时长。
