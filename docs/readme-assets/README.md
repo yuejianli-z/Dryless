@@ -1,14 +1,13 @@
 # Cross-platform README Assets
 
-This directory contains documentation-only assets. Nothing under `docs/` is
-loaded by the macOS app at runtime.
+These files support the README and offline checks. Neither app loads this portrait during normal monitoring.
 
 ## Shared portrait
 
 - `shared/readme-demo-person-original.jpg`: original portrait used to crop and
   annotate the README-only monitoring illustration.
 - `shared/readme-demo-person-16x9-crop.jpg`: the 16:9 crop used for the macOS
-  documentation preview. It is a framing reference, not an app asset.
+  documentation preview, the Windows visual regression suite and the Mac model check.
 
 Source: [Woman looking at the camera](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)
 by Marek Pospisil on Unsplash, published under the
@@ -20,7 +19,7 @@ service.
 
 ## README integration notes
 
-1. Treat the portrait as README artwork only. Do not bundle it into the Windows
+1. Use the portrait only for documentation and offline checks. Do not bundle it into the Windows
    or macOS runtime and do not use it as a camera fallback.
 2. Keep a front-facing, webcam-like composition where the face fills the frame
    and both eyes remain unobscured.

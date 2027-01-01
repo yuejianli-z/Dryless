@@ -1,4 +1,4 @@
-# Dryless v0.3.0
+# Dryless
 
 English · [简体中文](README.zh-CN.md)
 
@@ -13,27 +13,27 @@ time or export your records to CSV.
 saves or uploads photos, video, or facial templates. Your settings and
 minute-by-minute blink data stay on your computer. No account is required.
 
-## Download and run
+## Download
 
-**v0.3.0** is available as [source code](#build-from-source) for Windows and
-macOS. The latest published version is **v0.2.0**.
+Choose a file under **Assets** on [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases).
+Both apps run without a separate Python installation. This page describes the
+0.3.0 source tree. Older releases may offer different files and features.
 
-- **Windows 10 or 11 (x64)** — Download `Dryless-0.2.0-windows.exe` from
-  [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest).
-  Quit any running copy of Dryless from the system tray, then run the downloaded file.
-- **macOS 14 or later (Apple silicon)** — Download or clone this repository on
-  your Mac, then open [`macos/release/Dryless.app`](macos/release/Dryless.app)
-  in Finder. Keep the app bundle intact. This copy is **v0.2.0**.
+| System | File to choose | How to use it |
+| --- | --- | --- |
+| Windows 10 or 11, x64 | `Windows-x64.msi` | Quit Dryless in the tray, then run the installer to install or upgrade. |
+| Windows 10 or 11, x64 | `Windows-x64.exe` | Run the standalone app directly. |
+| macOS 14 or later, Apple silicon | `macOS-arm64.dmg` | Quit Dryless, open the disk image and drag the app into Applications. |
 
-## Updates
+**Before installing 0.3.0** · The Windows files are unsigned. The Mac app has
+an ad hoc signature and has not been notarized. Gatekeeper blocked it during
+testing. If you need a Mac app that passes the default security checks, wait
+for a signed and notarized build.
 
-If you use v0.2.0, install v0.3.0 manually once it is published. Starting with
-v0.3.0, standard builds check GitHub automatically at most once every 24 hours.
-In **Settings → Software updates** (under **General** on Windows), you can
-turn off automatic checks, check manually or skip a version.
-
-Dryless offers an update only when GitHub lists a matching package for your
-platform. You choose when to open the release page and download it.
+If you use 0.2.0, upgrade manually once 0.3.0 is published. In **Settings → Software updates**,
+you can disable automatic checks, check manually or skip a version. Dryless
+offers a release only when a matching package is available. You choose
+whether to download and install it.
 
 ## Get started
 
@@ -93,6 +93,7 @@ Simplified Chinese.
 
 ## Screenshots
 
+Each platform shows Monitor, Stats and Settings with example data.
 The monitor previews use a [licensed portrait](#documentation-artwork-credit).
 They contain no private camera footage.
 
@@ -124,42 +125,17 @@ They contain no private camera footage.
 
 <img src="docs/images/macos/settings-en.png" alt="Dryless macOS Settings" width="100%">
 
-## Build from source
+## Source and development
 
-### Windows
+Both apps live on `main`. Choose the build guide for your platform.
 
-The [Windows app](main.py) uses Python, PyQt6, and MediaPipe. Run these
-commands from the repository root with Python 3.14 x64.
+| Directory | Contents |
+| --- | --- |
+| [windows/](windows/README.md) | Python, PyQt6, local models, tests and Windows packaging tools |
+| [macos/](macos/README.md) | SwiftUI, local models, native checks and disk image packaging |
+| [docs/](docs/FEATURE_PARITY.md) | Shared behavior, test scenarios and screenshots |
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements-windows.lock
-.venv\Scripts\python -m unittest discover -s tests -v
-.venv\Scripts\python main.py
-.venv\Scripts\python build.py
-.venv\Scripts\python -B tools/installer/build_msi.py
-```
-
-The build writes a standalone `Dryless.exe` and a `Dryless-portable` folder
-under `dist/<version>/`. Keep the folder together when using the portable build.
-The [installer builder](tools/installer/INSTALLER.md) writes the MSI to `qa-output/installer/`.
-
-### macOS
-
-The [Mac app](macos/README.md) uses SwiftUI, AVFoundation, and MediaPipe,
-with Vision as a fallback. On an Apple silicon Mac running macOS 14 or later
-with a compatible Swift toolchain, run these commands from the repository root.
-
-```bash
-cd macos
-swift build --product DrylessMac
-swift run DrylessCoreChecks
-./script/build_and_run.sh
-```
-
-The development app is staged at `macos/dist/Dryless.app`. See the
-[macOS build and packaging instructions](macos/README.md#build-and-test)
-to package v0.3.0 in a separate directory.
+See the [contribution guide](.github/CONTRIBUTING.md) and [security policy](.github/SECURITY.md).
 
 ## Documentation artwork credit
 
@@ -176,10 +152,3 @@ components keep their own terms. In particular, the packaged Windows PyQt6
 application includes GPLv3 components. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled notices before
 redistributing a package.
-
-## Contributing
-
-Keep the product contract aligned across platforms without forcing identical
-pixel layouts. Do not add camera captures, personal data, generated history,
-or README artwork to either runtime target. Read
-[docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) before changing shared behavior.

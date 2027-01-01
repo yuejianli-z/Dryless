@@ -32,10 +32,8 @@ def portrait(path):
     from blink_detector import BlinkDetector
     from capture_policy import limit_opencv_threads
 
-    options = [ROOT / "docs" / "readme-assets" / "shared" / PORTRAIT,
-               ROOT.parent / "checks" / PORTRAIT]
-    src = path or next((p for p in options if p.is_file()), None)
-    if not src:
+    src = path or ROOT.parent / "docs" / "readme-assets" / "shared" / PORTRAIT
+    if not src.is_file():
         raise FileNotFoundError(f"Provide --portrait with the public fixture {PORTRAIT}")
     content = src.read_bytes()
     if hashlib.sha256(content).hexdigest() != EXPECTED_HASH:

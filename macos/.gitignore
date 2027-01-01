@@ -3,3 +3,5 @@
 .swiftpm/
 dist/
 DerivedData/
+/release/
+*.dmg

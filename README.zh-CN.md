@@ -1,4 +1,4 @@
-# Dryless v0.3.0
+# Dryless
 
 [English](README.md) · 简体中文
 
@@ -8,18 +8,19 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 
 **隐私保护**　摄像头画面只在本机内存中分析。Dryless 不保存或上传照片、视频或面部模板。设置和每分钟的眨眼数据保存在本机，无需注册账号。
 
-## 下载与运行
+## 下载与安装
 
-Windows 和 macOS 的 **v0.3.0** 目前可[从源码构建](#从源码构建)。最新发布的版本仍为 **v0.2.0**。
+在 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases) 的 **Assets** 下按文件名后缀选一个包即可。两端都无需另外安装 Python。本页介绍 0.3.0 源码对应的功能，旧版本提供的文件和功能可能不同。
 
-- **Windows 10 或 11（x64）**　从 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases/latest) 下载 `Dryless-0.2.0-windows.exe`。如果 Dryless 正在运行，先从系统托盘退出，再运行下载的文件。
-- **macOS 14 或更高版本（Apple 芯片）**　在 Mac 上下载或克隆本仓库，在访达中打开 [`macos/release/Dryless.app`](macos/release/Dryless.app)。请保留完整的应用包。仓库内的应用版本为 **v0.2.0**。
+| 系统 | 文件名后缀 | 使用方式 |
+| --- | --- | --- |
+| Windows 10 或 11，x64 | `Windows-x64.msi` | 从托盘退出 Dryless 后，运行安装包安装或升级。 |
+| Windows 10 或 11，x64 | `Windows-x64.exe` | 免安装，直接运行。 |
+| macOS 14 及以上，Apple 芯片 | `macOS-arm64.dmg` | 先退出 Dryless，打开磁盘映像，把应用拖入「应用程序」。 |
 
-## 检查更新
+**安装前请注意**　0.3.0 的 Windows 文件未签名。Mac 应用仅有临时签名，未经 Apple 公证，实测被 Gatekeeper 拦截。如果需要通过系统默认安全检查，请等待完成签名和公证的版本。
 
-使用 v0.2.0 的用户需要在 v0.3.0 发布后手动安装一次。从 v0.3.0 起，正式版默认每 24 小时至多自动检查一次 GitHub。打开**设置 → 软件更新**（Windows 位于**通用**页），可以关闭自动检查、手动检查或跳过某个版本。
-
-只有 GitHub 列出与当前平台匹配的安装包时，Dryless 才会提示更新。你可以点击提示打开发布页，自行选择是否下载。
+使用 0.2.0 的用户需在 0.3.0 发布后手动升级一次。在**设置 → 软件更新**中，可以关闭自动检查、手动检查或跳过某个版本。只有发布页提供适用于当前平台的安装包时，Dryless 才会提示更新。下载和安装由你决定。
 
 ## 开始使用
 
@@ -51,7 +52,7 @@ Windows 和 macOS 的 **v0.3.0** 目前可[从源码构建](#从源码构建)。
 
 ## 界面预览
 
-监测页预览使用[已获授权的公开人像](#文档图片授权)，不含私人摄像头画面。
+两端按监测、统计、设置的顺序展示，数据为示例。监测页预览使用[已获授权的公开人像](#文档图片授权)，不含私人摄像头画面。
 
 ### Windows
 
@@ -81,45 +82,22 @@ Windows 和 macOS 的 **v0.3.0** 目前可[从源码构建](#从源码构建)。
 
 <img src="docs/images/macos/settings-zh.png" alt="Dryless macOS 设置页面" width="100%">
 
-## 从源码构建
+## 源码与开发
 
-### Windows
+`main` 分支包含两个平台的完整源码。点击目录可查看各自的构建和测试方法。
 
-[Windows 应用](main.py) 使用 Python、PyQt6 和 MediaPipe。准备好 Python 3.14 x64 后，在仓库根目录执行以下命令。
+| 目录 | 内容 |
+| --- | --- |
+| [windows/](windows/README.md) | Python、PyQt6、本地模型、测试和 Windows 打包工具 |
+| [macos/](macos/README.md) | SwiftUI、本地模型、原生测试和 DMG 打包工具 |
+| [docs/](docs/FEATURE_PARITY.md) | 双端共用的功能规则、测试场景和界面截图 |
 
-```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements-windows.lock
-.venv\Scripts\python -m unittest discover -s tests -v
-.venv\Scripts\python main.py
-.venv\Scripts\python build.py
-.venv\Scripts\python -B tools/installer/build_msi.py
-```
-
-构建完成后，`dist/<版本号>/` 中会生成单文件版 `Dryless.exe` 和便携版目录 `Dryless-portable`。使用便携版时，请保留整个目录。
-[安装包构建脚本](tools/installer/INSTALLER.md)将 MSI 输出到 `qa-output/installer/`。
-
-### macOS
-
-[Mac 应用](macos/README.md) 使用 SwiftUI、AVFoundation 和 MediaPipe，面部跟踪不可用时可回退到 Vision。请使用配备 Apple 芯片、运行 macOS 14 或更高版本的 Mac，安装兼容的 Apple Swift 工具链后，在仓库根目录执行以下命令。
-
-```bash
-cd macos
-swift build --product DrylessMac
-swift run DrylessCoreChecks
-./script/build_and_run.sh
-```
-
-开发版应用位于 `macos/dist/Dryless.app`。如需在独立目录打包 v0.3.0，请参阅 [macOS 构建与打包说明](macos/README.md#build-and-test)。
+另见[贡献指南](.github/CONTRIBUTING.md)和[安全说明](.github/SECURITY.md)。
 
 ## 文档图片授权
 
-README 监测页预览使用 **“Woman looking at the camera”**，作者 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)，授权为 [Unsplash License](https://unsplash.com/license)。原图和使用边界记录在 [docs/readme-assets/README.md](docs/readme-assets/README.md)。
+README 两端按监测、统计、设置的顺序展示，数据为示例。监测页预览使用 **“Woman looking at the camera”**，作者 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)，授权为 [Unsplash License](https://unsplash.com/license)。原图和使用边界记录在 [docs/readme-assets/README.md](docs/readme-assets/README.md)。
 
 ## 许可证与声明
 
 Dryless 自有源码采用 [MIT License](LICENSE)。第三方组件遵循各自许可证。打包后的 Windows PyQt6 应用包含 GPLv3 组件，重新分发前请阅读 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与包内声明。
-
-## 贡献
-
-跨平台应保持产品逻辑一致，不强行复制像素布局。不要把摄像头捕获、个人数据、生成的历史记录或 README 图片放入任一运行时目标。修改共享逻辑前请先阅读 [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md)。

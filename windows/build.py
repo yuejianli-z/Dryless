@@ -10,17 +10,18 @@ from importlib import metadata
 from version import VERSION
 
 ROOT = Path(__file__).resolve().parent
+REPO = ROOT.parent
 
 def main():
     if sys.platform != "win32":
         raise SystemExit("This builder targets Windows. See macos/README.md for macOS.")
     # Resolve Git before PATH isolation. Source ZIPs carry SOURCE_COMMIT instead.
     git = shutil.which("git")
-    if git and (ROOT / ".git").exists():
-        revision = subprocess.run([git, "-c", "safe.directory=" + str(ROOT),
-            "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
-    elif (ROOT / "SOURCE_COMMIT").is_file():
-        revision = (ROOT / "SOURCE_COMMIT").read_text().strip()
+    if git and (REPO / ".git").exists():
+        revision = subprocess.run([git, "-c", "safe.directory=" + str(REPO),
+            "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+    elif (REPO / "SOURCE_COMMIT").is_file():
+        revision = (REPO / "SOURCE_COMMIT").read_text().strip()
     else:
         revision = os.environ.get("GITHUB_SHA", "unversioned-source")
     # Prevent DLLs from unrelated installed software from entering the package.

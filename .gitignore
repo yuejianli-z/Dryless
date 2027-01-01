@@ -11,6 +11,9 @@ env/
 
 # Local runtime data
 blink_data.json
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 
 # Local IDE and personal tooling files
 .vscode/
@@ -37,6 +40,8 @@ uiexample.py
 build/
 dist/
 *.spec
+/windows/*.msi
+/windows/*.exe
 
 # Logs
 out.txt

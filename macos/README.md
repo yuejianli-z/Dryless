@@ -51,7 +51,7 @@ The preview has its own bundle identifier and stores settings and history in `~/
 
 For a standard build, use a new output directory and omit `DRYLESS_PREVIEW`. The script ad-hoc signs and verifies the bundle for the host architecture. It refuses to replace an existing app. To create a distribution image after the release commit has been confirmed, run `bash script/archive_app.sh "$out/Dryless.app" "$out/Dryless-0.3.0-macOS-arm64.dmg"` with the signed app. The script verifies the mounted read-only image and the Applications shortcut. It refuses to overwrite an existing image. Install by dragging Dryless into Applications after quitting any running copy. Settings and history live outside the bundle. Verify Developer ID signing, notarization and Gatekeeper separately before public distribution.
 
-The older checked-in app under `release/` is separate from the 0.3.0 source. Developer ID signing and notarization remain distribution steps.
+Use [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases) for published disk images. Keep generated apps and disk images outside version control. The shared license files live at the repository root. Paths to Windows resources in the notices are relative to `windows/`.
 
 ## Offline evaluation
 

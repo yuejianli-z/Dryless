@@ -27,3 +27,5 @@ If you find a security or privacy issue, please do not disclose it publicly firs
 ## Known Distribution Notes
 
 Release executables may be unsigned. Windows SmartScreen or antivirus software may display warnings for unsigned executables, especially for new open-source projects.
+
+The 0.3.0 macOS build has only an ad hoc signature and lacks notarization. Gatekeeper blocked it in testing. A matching file checksum alone does not establish the developer’s identity.

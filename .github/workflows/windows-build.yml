@@ -4,18 +4,8 @@ on:
     branches: [main, 'codex/**']
     paths:
       - '.github/workflows/windows-build.yml'
-      - '**.py'
-      - 'tools/windows.spec.in'
-      - 'requirements-windows.lock'
-      - 'release-assets.json'
-      - 'face_landmarker.task'
-      - 'selfie_segmenter_landscape.tflite'
-      - 'open-closed-eye.onnx'
-      - 'open-closed-eye-LICENSE.txt'
-      - 'icon.ico'
-      - 'icon.png'
-      - 'assets/**'
-      - 'sounds/**'
+      - 'windows/**'
+      - '.gitattributes'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES.md'
   workflow_dispatch:
@@ -25,6 +15,9 @@ jobs:
   package:
     runs-on: windows-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: windows
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -72,17 +65,17 @@ jobs:
         with:
           name: dryless-windows-build
           path: |
-            dist/*/Dryless.exe
-            dist/*/build-info.json
-            dist/*/ci-self-test.json
+            windows/dist/*/Dryless.exe
+            windows/dist/*/build-info.json
+            windows/dist/*/ci-self-test.json
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: dryless-windows-msi
           path: |
-            qa-output/installer/*.msi
-            qa-output/installer/*.json
+            windows/qa-output/installer/*.msi
+            windows/qa-output/installer/*.json
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v4
@@ -90,9 +83,9 @@ jobs:
         with:
           name: dryless-windows-qa
           path: |
-            qa-output/reminders/qa-report.json
-            qa-output/reminders/*.png
-            qa-output/ui/*.png
-            qa-output/updates/report.json
-            qa-output/updates/*.png
+            windows/qa-output/reminders/qa-report.json
+            windows/qa-output/reminders/*.png
+            windows/qa-output/ui/*.png
+            windows/qa-output/updates/report.json
+            windows/qa-output/updates/*.png
           retention-days: 14

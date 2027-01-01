@@ -1,6 +1,6 @@
 # Current sounds
 
-Dryless 0.2.0 ships four selectable three-stage blink-reminder themes and one
+Dryless ships four selectable three-stage blink-reminder themes and one
 fixed microbreak cue. Exact asset hashes are recorded in `release-assets.json`.
 
 - `polite/`: Polite stages 1-3

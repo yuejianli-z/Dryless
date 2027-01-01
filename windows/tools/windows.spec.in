@@ -7,7 +7,7 @@ data = [("face_landmarker.task", "."), ("icon.ico", "."), ("icon.png", "."),
         ("selfie_segmenter_landscape.tflite", "."),
         ("open-closed-eye.onnx", "."), ("open-closed-eye-LICENSE.txt", "."),
         ("assets/fonts", "assets/fonts"), ("assets/icons", "assets/icons"),
-        ("LICENSE", "."), ("THIRD_PARTY_NOTICES.md", "."),
+        ("../LICENSE", "."), ("../THIRD_PARTY_NOTICES.md", "."),
         ("release-assets.json", ".")]
 for family in ("polite", "sharp", "original", "blip", "microbreak"):
     data.append(("sounds/" + family, "sounds/" + family))

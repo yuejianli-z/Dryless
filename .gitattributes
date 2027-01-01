@@ -1,6 +1,6 @@
 # Preserve exact bytes of hashed third-party UI resources across checkouts.
-assets/icons/github-mark.svg -text
-assets/icons/octicons-LICENSE.txt -text
+windows/assets/icons/github-mark.svg -text
+windows/assets/icons/octicons-LICENSE.txt -text
 selfie_segmenter_landscape.tflite -text
 open-closed-eye.onnx -text
 open-closed-eye-LICENSE.txt -text
