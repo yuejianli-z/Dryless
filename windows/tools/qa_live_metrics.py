@@ -14,11 +14,52 @@ from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage, QPainter
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
 from widgets.time_bubble_chart import TimeBubbleChart, _color, COLOR_HIGH
+from widgets.trend_chart import TrendChart
 
 app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyleSheet(GLOBAL_QSS)
 checks=[]
 def check(name, value):
     checks.append({'name':name, 'pass':bool(value)})
+
+def check_minute_tiles():
+    chart = TrendChart()
+    chart.resize(808, 72)
+    painted = []
+
+    class TilePainter(QPainter):
+        def drawText(self, rect, flags, label):
+            painted.append((self.worldTransform().map(rect.center()), label))
+            super().drawText(rect, flags, label)
+
+    # A single long or fractional value used to suppress every number in the row.
+    for n in (15, 16, 30, 31, 60):
+        values = [5.9, None, 0, 18.5, 123.4] + [11] * (n - 5)
+        chart.setData(values)
+        tiles = chart._tiles()
+        painted.clear()
+        with patch('widgets.trend_chart.QPainter', TilePainter):
+            chart.grab()
+        digits = [(pt, s) for pt, s in painted if s.replace('.', '').isdigit()]
+        expected = ['5.9', '0', '18.5', '123.4'] if n == 15 else ['6', '0', '19', '123']
+        check(f'{n} minute labels preserve zero and gaps',
+              [s for _, s in digits] == expected + ['11'] * (n - 5))
+        filled = [tile for tile, value in zip(tiles[-n:], values) if value is not None]
+        check(f'{n} minute labels centered in the correct row',
+              all(tile.contains(point) for tile, (point, _) in zip(filled, digits)))
+    for slot in (0, 29, 30, 59, 1):
+        QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[slot].center().toPoint())
+        check(f'click minute {slot} in two-row chart', chart._selected == (-1 if slot == 1 else slot))
+    chart.setWindow(60)
+    chart.setData([None, 0, 5.9])
+    QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[-1].center().toPoint())
+    painted.clear()
+    with patch('widgets.trend_chart.QPainter', TilePainter):
+        chart.grab()
+    check('last minute detail keeps one decimal', chart._selected == 2 and
+          any(' · 5.9 ' in label for _, label in painted))
+    QTest.keyClick(chart, Qt.Key.Key_Left)
+    check('select zero even with leading empty tiles', chart._selected == 1)
+    chart.deleteLater()
 
 def check_digit_positions(lang):
     # Compare painted punctuation, not just the rectangles of the controls.
@@ -63,6 +104,7 @@ w._set_camera_state('running');w._accept_camera=True
 base=dict(face=True, eye_ratio=.8, eye_open=True, rate=45., rolling_rate=45., rolling_valid_seconds=60., no_blink=9., reminder_elapsed=9., total=900, session_sec=4000, alert_level=0, microbreak_presence=300., minute_history=[12, 22], minute_valid_seconds=[60,60])
 screen=w.monitor;metrics=screen.metrics
 try:
+    check_minute_tiles()
     from live_metrics import BlinkWindows
     windows = BlinkWindows(0)
     for second in range(61):
@@ -421,12 +463,12 @@ try:
         check(f'full {width} preview centered',
               (stack.geometry().center()-host.rect().center()).manhattanLength()<=2)
     w._on_stats(base)
-    plot,_,points=screen.trend._geometry()
+    newest = screen.trend._tiles()[-1].center().toPoint()
     with patch.object(QToolTip,'showText') as popup:
-        QTest.mouseMove(screen.trend,points[-1].toPoint());QTest.qWait(850)
-        app.sendEvent(screen.trend,QHelpEvent(QEvent.Type.ToolTip,points[-1].toPoint(),screen.trend.mapToGlobal(points[-1].toPoint())))
+        QTest.mouseMove(screen.trend,newest);QTest.qWait(850)
+        app.sendEvent(screen.trend,QHelpEvent(QEvent.Type.ToolTip,newest,screen.trend.mapToGlobal(newest)))
         check('rhythm hover has no popup',not popup.called and not QToolTip.isVisible())
-        QTest.mouseClick(screen.trend,Qt.MouseButton.LeftButton,pos=points[-1].toPoint())
+        QTest.mouseClick(screen.trend,Qt.MouseButton.LeftButton,pos=newest)
         check('exact minute remains available inline',screen.trend._selected==1 and not popup.called)
         c=TimeBubbleChart();c.show();app.processEvents()
         app.sendEvent(c.legend,QHelpEvent(QEvent.Type.ToolTip,QPoint(20,20),c.legend.mapToGlobal(QPoint(20,20))))

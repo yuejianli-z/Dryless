@@ -2,8 +2,8 @@
 import math
 
 from PyQt6.QtWidgets import QWidget, QToolTip
-from PyQt6.QtCore import QEvent, Qt, QRectF, QPointF
-from PyQt6.QtGui import QPainter, QColor, QPen
+from PyQt6.QtCore import QEvent, Qt, QRectF
+from PyQt6.QtGui import QPainter, QColor, QFontMetricsF, QPen
 
 import theme as T
 import config
@@ -55,15 +55,23 @@ class TrendChart(QWidget):
     def _visible(self):
         return self._data[-self.windowMinutes():]
 
-    def _geometry(self):
-        plot = QRectF(0, 8, max(1, self.width()), min(38, max(18, self.height()-38)))
-        data = self._visible()
+    def _tiles(self):
+        """One chronological grid shared by painting, clicking and keyboard selection."""
         window = self.windowMinutes()
-        step = plot.width()/window
-        points = [None if value is None else QPointF(
-            plot.left()+(window-len(data)+i+.5)*step, plot.center().y())
-            for i,value in enumerate(data)]
-        return plot, 30., points
+        columns = min(window, 30)
+        rows = window // columns
+        gap = 7 if columns == 15 else 4
+        step = self.width() / columns
+        top, height = (3, 20) if rows == 2 else (8, min(38, self.height() - 38))
+        return [QRectF((slot % columns) * step + gap / 2,
+                       top + (slot // columns) * (height + gap),
+                       max(1, step - gap), height) for slot in range(window)]
+
+    @staticmethod
+    def _tile_label(value, window):
+        if window == 15:
+            return f'{value:.1f}'.removesuffix('.0')
+        return str(math.floor(value + .5))
 
     def _label(self, index):
         data = self._visible()
@@ -74,8 +82,8 @@ class TrendChart(QWidget):
 
     def _show_value(self, index):
         self._selected = index
-        _, _, points = self._geometry()
-        if 0 <= index < len(points) and points[index] is not None:
+        data = self._visible()
+        if 0 <= index < len(data) and data[index] is not None:
             label = self._label(index)
             # Exact values stay inline in the footer, never in a hover window.
             QToolTip.hideText()
@@ -92,11 +100,13 @@ class TrendChart(QWidget):
         return super().event(event)
 
     def mousePressEvent(self, event):
-        plot, _, points = self._geometry()
-        if event.button() == Qt.MouseButton.LeftButton and plot.contains(event.position()):
-            step = plot.width()/self.windowMinutes()
-            index = int((event.position().x()-plot.left())/step)-(self.windowMinutes()-len(points))
-            self._show_value(index if 0 <= index < len(points) and points[index] is not None else -1)
+        if event.button() == Qt.MouseButton.LeftButton:
+            data = self._visible()
+            tiles = self._tiles()
+            offset = len(tiles) - len(data)
+            index = next((i for i, value in enumerate(data)
+                          if value is not None and tiles[offset + i].contains(event.position())), -1)
+            self._show_value(index)
         super().mousePressEvent(event)
 
     def leaveEvent(self, event):
@@ -125,35 +135,23 @@ class TrendChart(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        plot, _, _ = self._geometry()
+        tiles = self._tiles()
         data = self._visible()
         window = self.windowMinutes()
         offset = window-len(data)
-        step = plot.width()/window
-        gap = 7 if window == 15 else 4 if window == 30 else 3
-        p.setFont(T.tabular_font((14 if T.DARK else 13) if window == 15 else 11, 500))
+        p.setFont(T.tabular_font(14 if window == 15 else 12, 600))
+        metrics = QFontMetricsF(p.font(), self)
         card = QColor(T.C_CARD)
-        labels = [f'{v:.1f}'.rstrip('0').rstrip('.') if v is not None else '' for v in data]
-        # Use one rule for the whole row. A fractional rate must never look
-        # like a missing record just because its label is wider than an integer.
-        metrics = p.fontMetrics()
-        digits = max((metrics.horizontalAdvance(label) for label in labels), default=0)
-        show_values = window != 60 and digits <= step - gap - 4
-        amount = .27 if window == 15 else .36 if show_values else .53
-        if T.DARK:
-            amount = .20 if window == 15 else .23 if show_values else .53
-        for slot in range(window):
+        amount = (.20 if T.DARK else .27) if window == 15 else (.23 if T.DARK else .36)
+        for slot, rect in enumerate(tiles):
             index = slot-offset
             value = data[index] if 0 <= index < len(data) else None
-            rect = QRectF(plot.left()+slot*step+gap/2, plot.top(), max(1,step-gap), plot.height())
             selected = index == self._selected and value is not None
             radius = min(8, rect.width()/3)
             if value is None:
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(T.CONTROL_BORDER), 1))
             else:
-                # Narrow strips need more colour when there isn't space
-                # for digits. The 15-minute view keeps its ink on pale tints.
                 ink = _color(value, 16)
                 p.setBrush(_blend(card, ink, amount))
                 p.setPen(Qt.PenStyle.NoPen)
@@ -162,15 +160,25 @@ class TrendChart(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setPen(QPen(QColor(T.BRAND), 1.5))
                 p.drawRoundedRect(rect, radius, radius)
-            if value is not None and show_values:
-                # Let the number echo its frequency hue without lowering text
-                # contrast on the filled tile.
-                tint = .42 if T.DARK else .12 if window == 15 else 0.
+            if value is not None:
+                label = self._tile_label(value, window)
+                tint = .32 if T.DARK else .12 if window == 15 else 0.
                 p.setPen(_blend(T.C_TEXT, ink, tint))
-                p.drawText(rect, Qt.AlignmentFlag.AlignCenter, labels[index])
+                # Fit only an unusually wide reading, never hide its neighbours.
+                width = metrics.horizontalAdvance(label)
+                if width > rect.width() - 4:
+                    p.save()
+                    p.translate(rect.center())
+                    p.scale(max(1, rect.width() - 4) / width, 1)
+                    p.drawText(QRectF(-width/2, -rect.height()/2, width, rect.height()),
+                               Qt.AlignmentFlag.AlignCenter, label)
+                    p.restore()
+                else:
+                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
         p.setFont(T.tabular_font(12))
         p.setPen(QColor(T.C_TEXT2))
-        footer_y=plot.bottom()+8
+        plot = QRectF(self.rect())
+        footer_y = tiles[-1].bottom() + (5 if window == 60 else 8)
         available=any(value is not None for value in data)
         p.drawText(QRectF(plot.left()+3,footer_y,180,18),Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    self._tr(f'前 {window-1} 分钟',f'{window-1} min earlier') if available else '')

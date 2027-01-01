@@ -488,10 +488,10 @@ class MonitorScreen(QWidget):
         self._frequency_value.setText(f'{rate:.1f}' if rate is not None else '—')
         self._frequency_unit.setVisible(bool(available))
         self._frequency_value.setVisible(bool(available))
-        self._trend_caption.setText(_tr(
-            f"最近 {window} 分钟 · 每格 1 分钟",
-            f"Last {window} minutes · 1 minute per tile",
-        ))
+        caption = _tr(f"最近 {window} 分钟 · 每格 1 分钟", f"Last {window} minutes · 1 minute per tile")
+        if window == 60:
+            caption += _tr(" · 上排为前 30 分钟", " · First 30 minutes on top")
+        self._trend_caption.setText(caption)
 
     def _refresh_controls(self):
         self._sync_diagnostics()
