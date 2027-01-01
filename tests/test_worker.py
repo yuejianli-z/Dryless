@@ -205,6 +205,57 @@ class WorkerTest(unittest.TestCase):
             self.assertGreater(worker._reminder_elapsed, .5)
             self.assertLess(worker._reminder_elapsed, 1.4)
 
+    def test_reminder_playback_preserves_the_same_minute_as_muted(self):
+        """Replay the Mac audio regression with a synthetic 20 Hz clock."""
+        from datetime import datetime
+        import threading
+        import alert
+        store = self.ui.history_store
+        stamp = datetime(2026, 7, 1, 12)
+        with tempfile.TemporaryDirectory() as profile, patch.object(self.ui.config, "DATA_DIR", profile):
+            try:
+                for sound in (False, True):
+                    with self.subTest(sound=sound):
+                        worker = self.ui.DetectorWorker()
+                        worker._alert = alert.AlertManager()
+                        worker.setSoundEnabled(sound)
+                        levels = []
+                        worker.alertTriggered.connect(levels.append)
+                        window = self.ui.ObservedBlinkWindows(0)
+                        starts = threading.Event()
+                        played = []
+
+                        def driver(path, flags):
+                            if path is not None:
+                                played.append(path)
+                                starts.set()
+
+                        with patch.object(alert, "AUDIO", alert.AudioChannel()), \
+                                patch.object(alert.winsound, "PlaySound", driver):
+                            for i in range(1321):
+                                now, phase = i / 20, i % 166
+                                state = EyeState.CLOSED if phase >= 164 else EyeState.OPEN
+                                blinked = i > 0 and phase == 0
+                                live = window.sample(now, state, blinked)
+                                before = len(levels)
+                                worker._update_reminders(state, blinked, now)
+                                if sound and len(levels) != before:
+                                    # Let the simulated driver start before advancing the clock.
+                                    self.assertTrue(starts.wait(2))
+                                    starts.clear()
+                                for minute in live["completed"]:
+                                    worker._save_minute(str(sound), minute, stamp)
+                            worker._alert.stop()
+                        self.assertEqual(levels, [0] * 7)
+                        self.assertEqual(len(played), 7 if sound else 0)
+                        self.assertEqual(live["blinks"], 7)
+                        # As in DetectorWorker.run, drain before releasing the Qt signal owner.
+                        store.shutdown()
+            finally:
+                store.shutdown()
+            rows = list(store.export_rows(stamp.date(), stamp.date()))
+            self.assertEqual([(r[4], r[5]) for r in rows], [(7, 60), (7, 60)])
+
     def test_preview_queue_and_privacy(self):
         from types import SimpleNamespace
         w = self.worker

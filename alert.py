@@ -26,15 +26,14 @@ class AudioChannel:
     """Priority: microbreak > explicit preview > blink. Never mix cues."""
     def __init__(self):
         self.lock = threading.RLock()
+        # Only playback workers take this lock. Camera/UI callers can cancel
+        # even while a slow device is starting up or stopping a previous cue.
+        self._driver_lock = threading.Lock()
         self.current = None
         self.serial = 0
 
     def play(self, paths, owner, priority=0, gap=.8, on_stage=None, on_finished=None, on_error=None):
         paths = tuple(Path(p) for p in paths)
-        durations = []
-        for path in paths:
-            with wave.open(str(path), 'rb') as wav:
-                durations.append(wav.getnframes() / wav.getframerate())
         with self.lock:
             if self.current and priority <= self.current['priority']:
                 return None
@@ -43,39 +42,52 @@ class AudioChannel:
             token = self.serial
             cancel = threading.Event()
             self.current = dict(token=token, cancel=cancel, owner=owner, priority=priority)
+            play_sound = winsound.PlaySound
 
             def run():
                 try:
-                    for index, (path, duration) in enumerate(zip(paths, durations)):
-                        with self.lock:
-                            if cancel.is_set() or not self.current or self.current['token'] != token:
-                                break
-                            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_NODEFAULT | winsound.SND_ASYNC)
-                        if on_stage:
-                            on_stage(token, index)
-                        if cancel.wait(duration + .03):
-                            break
-                        if index < len(paths) - 1 and cancel.wait(gap):
-                            break
+                    with self._driver_lock:
+                        self._play_sequence(play_sound, paths, cancel, token, gap, on_stage)
                 except Exception as error:
-                    if on_error:
+                    if on_error and not cancel.is_set():
                         on_error(str(error))
                 finally:
                     with self.lock:
                         if self.current and self.current['token'] == token:
-                            self.stop(owner)
+                            self.current = None
                     if on_finished:
                         on_finished(token)
 
             threading.Thread(target=run, daemon=True).start()
             return token
 
+    @staticmethod
+    def _play_sequence(play_sound, paths, cancel, token, gap, on_stage):
+        started = False
+        try:
+            for index, path in enumerate(paths):
+                if cancel.is_set() or (index and cancel.wait(gap)):
+                    return
+                with wave.open(str(path), 'rb') as wav:
+                    duration = wav.getnframes() / wav.getframerate()
+                if cancel.is_set():
+                    return
+                play_sound(str(path), winsound.SND_FILENAME | winsound.SND_NODEFAULT | winsound.SND_ASYNC)
+                started = True
+                if on_stage and not cancel.is_set():
+                    on_stage(token, index)
+                if cancel.wait(duration + .03):
+                    return
+        finally:
+            # Stop the previous cue before handing the driver to its successor.
+            if started:
+                play_sound(None, 0)
+
     def stop(self, owner=None):
         with self.lock:
             if self.current and (owner is None or owner == self.current['owner']):
                 self.current['cancel'].set()
                 self.current = None
-                winsound.PlaySound(None, 0)
 
 
 AUDIO = AudioChannel()

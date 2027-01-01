@@ -124,6 +124,33 @@ class ExportScreenTests(unittest.TestCase):
         with self.target.open(encoding="utf-8-sig", newline="") as stream:
             self.assertEqual([row["date"] for row in csv.DictReader(stream)], [end.isoformat()])
 
+    def test_all_time_cannot_export_previous_range_while_query_is_pending(self):
+        page = self.page
+        release = threading.Event()
+        read = self.hs.read_summary
+
+        def delayed_read(*args):
+            if not release.wait(5):
+                raise TimeoutError("Summary query was not released")
+            return read(*args)
+
+        with patch.object(self.hs, "read_summary", delayed_read), \
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.target), "")) as dialog:
+            try:
+                page._range_changed("all")
+                self.assertFalse(page._export_button.isEnabled())
+                page._export_csv()
+                dialog.assert_not_called()
+            finally:
+                release.set()
+            self.until(lambda: page._pending is None)
+            page._export_button.click()
+            self.until(lambda: not page._export_busy)
+            dialog.assert_called_once()
+        with self.target.open(encoding="utf-8-sig", newline="") as stream:
+            self.assertEqual([row["date"] for row in csv.DictReader(stream)],
+                             [page._start.isoformat(), page._end.isoformat()])
+
     def test_cancel_failure_and_retry(self):
         page = self.page
         self.target.write_bytes(b"original")

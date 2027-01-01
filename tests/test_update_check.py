@@ -67,10 +67,11 @@ class ReleaseTests(unittest.TestCase):
         del missing["assets"]
         valid = installer()
         url = valid["browser_download_url"]
-        mac = "Dryless-0.3.1-macOS-arm64.zip"
+        mac = "Dryless-0.3.1-macOS-arm64.dmg"
         invalid = [
             None, 1, [], {}, valid, [None, False, "wrong"], [installer("0.3.2")],
             [installer(name=mac, browser_download_url=url.rsplit("/", 1)[0] + "/" + mac)],
+            [installer(extension="dmg")],
             [installer(extension="zip")], [installer(state="starter")],
             [installer(name=valid["name"].replace("x64", "arm64"))],
         ]
