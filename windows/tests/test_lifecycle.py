@@ -19,6 +19,51 @@ import startup
 
 
 class LoginTests(unittest.TestCase):
+    def test_temporary_launch_paths_include_short_names_and_redirects(self):
+        # Simulate a Windows volume even when the runner has 8.3 names disabled.
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            long, short = base / "Temporary Files", base / "TEMPOR~1"
+            outside = base / "Portable" / "Dryless.exe"
+            redirected = long / "junction" / "Dryless.exe"
+            canonical = {short: long, short / "Dryless.exe": long / "Dryless.exe",
+                         redirected: outside}
+            with patch.object(startup.sys, "platform", "win32"), \
+                    patch.object(startup.sys, "frozen", True, create=True), \
+                    patch.object(startup, "PREVIEW", False), \
+                    patch.object(Path, "resolve", lambda p: canonical.get(p, p)), \
+                    patch.dict(os.environ, DRYLESS_DATA_DIR="", TEMP="", TMP=""):
+                for kind in ("TEMP", "TMP", "_MEIPASS"):
+                    for root in (long, short):
+                        for exe in (long / "Dryless.exe", short / "Dryless.exe",
+                                    outside, base / "Temporary Files 2" / "Dryless.exe"):
+                            with self.subTest(kind=kind, root=root, exe=exe), \
+                                    patch.dict(os.environ, {kind: str(root)} if kind != "_MEIPASS" else {}), \
+                                    patch.object(sys, "_MEIPASS", str(root) if kind == "_MEIPASS" else None, create=True), \
+                                    patch.object(sys, "executable", str(exe)):
+                                self.assertEqual(startup.is_supported(), exe.parent not in (short, long))
+                with patch.dict(os.environ, TEMP=str(long)), patch.object(sys, "executable", str(redirected)):
+                    self.assertFalse(startup.is_supported())
+                with patch.object(sys, "executable", str(outside)), patch.object(Path, "resolve", side_effect=OSError):
+                    self.assertFalse(startup.is_supported())
+
+    def test_installed_short_path_chooses_msi_owned_shortcut(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            installed = root / "Programs" / "Dryless" / "Dryless.exe"
+            alias = root / "PROGRA~1" / "Dryless" / "Dryless.exe"
+            with patch.dict(os.environ, LOCALAPPDATA=folder), \
+                    patch.object(sys, "executable", str(alias)), \
+                    patch.object(Path, "resolve", lambda p: installed if p == alias else p), \
+                    patch.object(startup.ct, "windll", create=True) as api:
+                def fake_folder(_owner, _id, _token, _flags, output):
+                    output.value = folder
+                    return 0
+                api.shell32.SHGetFolderPathW.side_effect = fake_folder
+                self.assertEqual(startup._shortcut_path(), root / startup.INSTALLED_LINK)
+                sys.executable = str(root / "Portable.exe")
+                self.assertEqual(startup._shortcut_path(), root / startup.PORTABLE_LINK)
+
     def test_shortcut_verifies_file_identity_not_path_spelling(self):
         with tempfile.TemporaryDirectory() as root:
             exe = Path(root) / "Dryless.exe"

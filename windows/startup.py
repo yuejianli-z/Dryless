@@ -23,8 +23,16 @@ def is_supported():
     # original launcher, never an extracted or temporary copy.
     exe = Path(sys.executable)
     temporary = (getattr(sys, "_MEIPASS", None), os.getenv("TEMP"), os.getenv("TMP"))
-    return (exe.is_absolute() and exe.suffix.lower() == ".exe"
-            and not any(exe.is_relative_to(root) for root in temporary if root))
+    if not exe.is_absolute() or exe.suffix.lower() != ".exe":
+        return False
+    # TEMP and the launcher may use different 8.3/long spellings. Keep the
+    # original check too, so a junction leading out of TEMP cannot opt in.
+    try:
+        resolved = exe.resolve()
+        return not any(exe.is_relative_to(root) or resolved.is_relative_to(Path(root).resolve())
+                       for root in temporary if root)
+    except OSError:
+        return False
 
 
 def _shortcut_path():
@@ -33,7 +41,8 @@ def _shortcut_path():
     if ct.windll.shell32.SHGetFolderPathW(None, 7, None, 0, folder) != 0 or not folder.value:
         raise OSError("Cannot locate the Windows Startup folder")
     installed = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Dryless" / "Dryless.exe"
-    return Path(folder.value) / (INSTALLED_LINK if Path(sys.executable) == installed else PORTABLE_LINK)
+    is_installed = Path(sys.executable).resolve() == installed.resolve()
+    return Path(folder.value) / (INSTALLED_LINK if is_installed else PORTABLE_LINK)
 
 
 def _shell_link(path, *, write=False):
