@@ -1,154 +1,105 @@
 # Dryless
 
-English · [简体中文](README.zh-CN.md)
+简体中文 · [English](README.en.md)
 
-**Blink more, dry less.**
+**专注看屏幕时，提醒你眨眼和短暂休息。**
 
-Dryless uses your computer’s camera to track blinks while you work. If you
-go too long without blinking, you’ll see a gentle reminder. After 20 minutes
-at your desk, Dryless suggests a short break. Review your blink rhythm over
-time or export your records to CSV.
+Dryless 使用电脑摄像头在本机识别眨眼。持续睁眼达到设定时间时，它会提醒你轻眨一下。在电脑前连续工作 20 分钟，还会收到微休息提醒。你可以查看眨眼节律，也可以把记录导出为 CSV。
 
-**Privacy.** Dryless processes camera frames in memory on your device. It never
-saves or uploads photos, video, or facial templates. Your settings and
-minute-by-minute blink data stay on your computer. No account is required.
+## 下载安装
 
-## Download
+按你的系统选择一个文件即可。无需安装 Python，也不用下载源码 ZIP。
 
-Choose a file under **Assets** on [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases).
-Both apps run without a separate Python installation. This page describes the
-0.3.0 source tree. Older releases may offer different files and features.
-
-| System | File to choose | How to use it |
+| 系统 | 下载 0.3.0 | 安装或升级 |
 | --- | --- | --- |
-| Windows 10 or 11, x64 | `Windows-x64.msi` | Quit Dryless in the tray, then run the installer to install or upgrade. |
-| Windows 10 or 11, x64 | `Windows-x64.exe` | Run the standalone app directly. |
-| macOS 14 or later, Apple silicon | `macOS-arm64.dmg` | Quit Dryless, open the disk image and drag the app into Applications. |
+| Windows 10 / 11，x64 | **[Windows 安装版（MSI）](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-Windows-x64.msi)** | 先从系统托盘退出 Dryless，再双击安装程序。 |
+| macOS 14 及以上，Apple 芯片 | **[Mac 安装版（DMG）](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-macOS-arm64.dmg)** | 退出 Dryless，打开磁盘映像，将应用拖入「应用程序」。 |
+| Windows 10 / 11，x64 | [Windows 免安装版（EXE）](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-Windows-x64.exe) | 下载后直接运行。 |
 
-**Before installing 0.3.0** · The Windows files are unsigned. The Mac app has
-an ad hoc signature and has not been notarized. Gatekeeper blocked it during
-testing. If you need a Mac app that passes the default security checks, wait
-for a signed and notarized build.
+[最新正式版与更新说明](https://github.com/yuejianli-z/Dryless/releases/latest) · [0.3.0 文件校验（SHA-256）](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/SHA256SUMS.txt)
 
-If you use 0.2.0, upgrade manually once 0.3.0 is published. In **Settings → Software updates**,
-you can disable automatic checks, check manually or skip a version. Dryless
-offers a release only when a matching package is available. You choose
-whether to download and install it.
+**安装提示**　Windows 文件未签名，系统可能显示警告。Mac 应用仅有临时签名，未经 Apple 公证，在测试中被 Gatekeeper 拦截。
 
-## Get started
+**检查更新**　从 0.2.0 升级需要手动下载一次。此后可在设置中检查更新、关闭自动检查或跳过版本。只有新正式版提供适用于当前平台的安装包时，Dryless 才会提示更新。
 
-1. Open **Monitor** and turn on the camera. Allow camera access if prompted.
-   Face the camera with your eyes naturally open while Dryless calibrates.
-2. Check your open-eye timer and your current blink rate. The rate
-   appears once Dryless has tracked your eyes for at least 30 seconds in the
-   past minute. A gap in the chart means there wasn’t enough data. A zero means
-   Dryless tracked your eyes and counted no blinks.
-3. In **Settings**, adjust the first reminder and the repeat interval. By
-   default, reminders start after 8 seconds with your eyes open and grow stronger
-   every 5 seconds. The third level repeats until you blink or monitoring
-   resets. Preview all three levels with Polite, Sharp, Ding, or Blip.
-4. In **Stats**, choose a date range and group records by hour, day, week, or
-   month. The average is the total number of blinks divided by tracked minutes.
-   When clocks turn back, UTC offsets distinguish the repeated hour. Once the
-   selected range has loaded, use **Export CSV** to save its records.
+**隐私**　无需账号。摄像头画面只在本机内存中分析，不保存或上传照片、视频或面部模板。设置和每分钟的眨眼数据保存在本机。检查更新时应用会向 GitHub 查询版本信息，详见[安全与隐私](.github/SECURITY.md)。
 
-After 20 minutes of continuous presence, a short break prompt takes priority
-over blink reminders. Tracking continues during the prompt.
+## 开始使用
 
-### Camera and reminder controls
+1. 进入**监测**，点击摄像头按钮。如果系统提示，请允许访问摄像头。正对摄像头，自然睁眼，等待校准完成。
+2. 查看持续睁眼时间和当前眨眼频率。最近 60 秒内，双眼的有效识别时间达到 30 秒后，才会显示实时频率。图表留空表示数据不足，显示 0 表示这段时间内有效识别了双眼，但没有检测到眨眼。
+3. 在**设置**中调整首次提醒时间和后续间隔。默认连续 8 秒未眨眼时首次提醒，此后每隔 5 秒加强一档。第三档会重复，直到检测到眨眼或监测状态重置。你可以选择 Polite、Sharp、Ding 或 Blip，试听三档音效。
+4. 在**统计**中选择日期范围，按小时、日、周或月查看记录。平均频率为总眨眼次数除以有效记录分钟数。夏令时回拨时，小时图用 UTC 偏移区分重复的时段。等所选范围加载完成后，点击**导出 CSV** 保存记录。
 
-| Action | What happens |
+当摄像头连续 20 分钟检测到你在电脑前时，Dryless 会优先显示微休息提示。这段时间内，眨眼检测和记录会继续进行。
+
+### 控制摄像头与提醒
+
+| 操作 | 效果 |
 | --- | --- |
-| Hide the preview | The camera keeps running and Dryless keeps counting blinks. |
-| Mute sounds | Visual reminders stay on. |
-| Pause reminders | Both sound and visual reminders pause. Blink tracking continues. |
-| Stop the camera | Dryless releases the camera and ends the session. |
+| 隐藏预览 | 摄像头继续运行，照常记录眨眼。 |
+| 关闭声音 | 保留屏幕提醒。 |
+| 暂停提醒 | 暂停声音和屏幕提醒，照常记录眨眼。 |
+| 关闭摄像头 | 释放摄像头，结束本次监测。 |
 
-Use the Windows notification area or the macOS menu bar to reopen Dryless,
-control the camera and reminders, or quit. Dryless remembers your camera
-choice the next time you open the app. Both apps support English and
-Simplified Chinese.
+通过 Windows 系统托盘或 macOS 菜单栏，可以重新打开窗口、控制摄像头和提醒，或退出 Dryless。下次启动时，应用会记住你选择的摄像头开关状态。两个平台都支持简体中文和英文。
 
-### Windows controls
+### Windows 操作提示
 
-- **Monitor** can show the last 15, 30, or 60 minutes, or choose the window
-  automatically. Each cell represents one minute. Use the left and right
-  arrow keys on the chart to inspect individual minutes.
-- The timer pauses when you close your eyes or tracking briefly drops out.
-  A confirmed blink, a longer rest or an extended tracking loss starts a new
-  interval. Time spent resting with your eyes closed or out of view is
-  excluded from your blink rate. Reopening after a rest adds no blink.
-- If you glance toward the edge of the screen, **Side-view monitoring**
-  means Dryless can still track your eyes. When it detects someone at the
-  desk but cannot see their face, only the break timer keeps running.
-- In **Stats**, higher bubbles indicate faster blink rates. Larger bubbles
-  mean more tracked time. Select a bubble to explore a shorter period.
-  Hollow dots mark missing data. The dashed line shows your average for the
-  selected range.
-- In **Settings → General**, choose System, Light, or Warm gray. If Dryless
-  counts brief squints as blinks, open **Advanced detection** to set a minimum
-  closure time or require 1–10 consecutive closed-eye samples. Try **Auto**
-  first if Dryless misses blinks when you look to the side. You can also
-  check for updates in **General**.
+- **监测**页可查看最近 15、30 或 60 分钟的眨眼节律，也可以让应用自动选择时间范围。每格代表 1 分钟。选中图表后，按左右方向键可逐分钟查看。
+- 闭眼或看不清双眼时，眨眼提醒立即暂停。闭眼休息和失去追踪的时间不计入眨眼频率。休息后睁眼从头计时，不多记一次眨眼。
+- 看向屏幕边缘时，如果显示“侧视监测中”，表示仍能识别眨眼。如果显示“在场，未见正脸”，则只继续累计微休息的在场时间。
+- **统计**页的气泡位置越高，眨眼频率越高。气泡面积越大，有效记录时间越长。点击气泡可展开查看更短的时段。空心点表示缺少记录，灰色虚线表示所选时段的平均频率。
+- 在**设置 → 通用**中，可检查更新，选择跟随系统、浅色或暖灰外观。侧视时容易漏记眨眼，建议先用**高级检测**中的自动判断。如果轻微眯眼也被计为眨眼，可改用最短闭眼时长或要求连续 1–10 个采样帧都检测到闭眼。
 
-## Screenshots
+## 界面预览
 
-Each platform shows Monitor, Stats and Settings with example data.
-The monitor previews use a [licensed portrait](#documentation-artwork-credit).
-They contain no private camera footage.
+两端按监测、统计、设置的顺序展示，数据为示例。监测页预览使用[已获授权的公开人像](#文档图片授权)，不含私人摄像头画面。
 
 ### Windows
 
-#### Monitor
+#### 监测
 
-<img src="docs/images/windows/monitor-en.png" alt="Dryless Windows Monitor" width="100%">
+<img src="docs/images/windows/monitor-zh.png" alt="Dryless Windows 监测页面" width="100%">
 
-#### Stats
+#### 统计
 
-<img src="docs/images/windows/stats-en.png" alt="Dryless Windows Stats" width="100%">
+<img src="docs/images/windows/stats-zh.png" alt="Dryless Windows 统计页面" width="100%">
 
-#### Settings
+#### 设置
 
-<img src="docs/images/windows/settings-en.png" alt="Dryless Windows Settings" width="100%">
+<img src="docs/images/windows/settings-zh.png" alt="Dryless Windows 设置页面" width="100%">
 
 ### macOS
 
-#### Monitor
+#### 监测
 
-<img src="docs/images/macos/monitor-en.png" alt="Dryless macOS Monitor" width="100%">
+<img src="docs/images/macos/monitor-zh.png" alt="Dryless macOS 监测页面" width="100%">
 
-#### Stats
+#### 统计
 
-<img src="docs/images/macos/stats-en.png" alt="Dryless macOS Stats" width="100%">
+<img src="docs/images/macos/stats-zh.png" alt="Dryless macOS 统计页面" width="100%">
 
-#### Settings
+#### 设置
 
-<img src="docs/images/macos/settings-en.png" alt="Dryless macOS Settings" width="100%">
+<img src="docs/images/macos/settings-zh.png" alt="Dryless macOS 设置页面" width="100%">
 
-## Source and development
+## 源码与开发
 
-Both apps live on `main`. Choose the build guide for your platform.
+`main` 分支包含两个平台的完整源码。点击目录可查看各自的构建和测试方法。
 
-| Directory | Contents |
+| 目录 | 内容 |
 | --- | --- |
-| [windows/](windows/README.md) | Python, PyQt6, local models, tests and Windows packaging tools |
-| [macos/](macos/README.md) | SwiftUI, local models, native checks and disk image packaging |
-| [docs/](docs/FEATURE_PARITY.md) | Shared behavior, test scenarios and screenshots |
+| [windows/](windows/README.md) | Python、PyQt6、本地模型、测试和 Windows 打包工具 |
+| [macos/](macos/README.md) | SwiftUI、本地模型、原生测试和 DMG 打包工具 |
+| [docs/](docs/FEATURE_PARITY.md) | 双端共用的功能规则、测试场景和界面截图 |
 
-See the [contribution guide](.github/CONTRIBUTING.md) and [security policy](.github/SECURITY.md).
+另见[贡献指南](.github/CONTRIBUTING.md)和[安全说明](.github/SECURITY.md)。
 
-## Documentation artwork credit
+## 文档图片授权
 
-The README monitor previews use **“Woman looking at the camera”** by
-[Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo),
-licensed under the [Unsplash License](https://unsplash.com/license). The
-source image and usage boundary are recorded in
-[docs/readme-assets/README.md](docs/readme-assets/README.md).
+监测页预览使用 **“Woman looking at the camera”**，作者 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)，授权为 [Unsplash License](https://unsplash.com/license)。原图和使用边界记录在 [docs/readme-assets/README.md](docs/readme-assets/README.md)。
 
-## License and notices
+## 许可证与声明
 
-Dryless-owned source is released under the [MIT License](LICENSE). Third-party
-components keep their own terms. In particular, the packaged Windows PyQt6
-application includes GPLv3 components. Read
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled notices before
-redistributing a package.
+Dryless 自有源码采用 [MIT License](LICENSE)。第三方组件遵循各自许可证。打包后的 Windows PyQt6 应用包含 GPLv3 组件，重新分发前请阅读 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与包内声明。
