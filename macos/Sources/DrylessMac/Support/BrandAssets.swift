@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import DrylessCore
 import SwiftUI
 
 enum DrylessAppearance: String {
@@ -44,9 +45,8 @@ enum BrandPalette {
     static let danger = adaptive(light: rgb(0xB03D38), dark: rgb(0xF1A096))
 
     static func rate(_ value: Double) -> Color {
-        if value < 10 { return danger }
-        if value < 15 { return warning }
-        return sage
+        let rgb = RateScale.color(at: value)
+        return Color(.sRGB, red: rgb.x, green: rgb.y, blue: rgb.z)
     }
 }
 

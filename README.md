@@ -15,9 +15,9 @@ minute-by-minute blink data stay on your computer. No account is required.
 
 ## Download
 
-Choose a file under **Assets** on [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases).
-Both apps run without a separate Python installation. This page describes the
-0.3.0 source tree. Older releases may offer different files and features.
+Open the [latest release](https://github.com/yuejianli-z/Dryless/releases/latest).
+Choose the **MSI for Windows** or the **DMG for Apple silicon**. Both run without
+a separate Python installation. The source archives are for developers.
 
 | System | File to choose | How to use it |
 | --- | --- | --- |
@@ -25,15 +25,14 @@ Both apps run without a separate Python installation. This page describes the
 | Windows 10 or 11, x64 | `Windows-x64.exe` | Run the standalone app directly. |
 | macOS 14 or later, Apple silicon | `macOS-arm64.dmg` | Quit Dryless, open the disk image and drag the app into Applications. |
 
-**Before installing 0.3.0** · The Windows files are unsigned. The Mac app has
-an ad hoc signature and has not been notarized. Gatekeeper blocked it during
-testing. If you need a Mac app that passes the default security checks, wait
+**Before installing** · The Windows files are unsigned. The Mac app has
+an ad hoc signature and has not been notarized. Gatekeeper may block it on
+first launch. If you need a Mac app that passes the default security checks, wait
 for a signed and notarized build.
 
-If you use 0.2.0, upgrade manually once 0.3.0 is published. In **Settings → Software updates**,
-you can disable automatic checks, check manually or skip a version. Dryless
-offers a release only when a matching package is available. You choose
-whether to download and install it.
+Check for updates in **Settings** or enable automatic checks. Dryless
+only offers a stable release with a download for your platform. You decide
+when to download and install it.
 
 ## Get started
 
@@ -64,10 +63,27 @@ over blink reminders. Tracking continues during the prompt.
 | Pause reminders | Both sound and visual reminders pause. Blink tracking continues. |
 | Stop the camera | Dryless releases the camera and ends the session. |
 
-Use the Windows notification area or the macOS menu bar to reopen Dryless,
-control the camera and reminders, or quit. Dryless remembers your camera
-choice the next time you open the app. Both apps support English and
-Simplified Chinese.
+### Startup and privacy
+
+- **Start at login** is off by default. In **Settings**, choose whether to start in
+  the background at login and whether closing the window keeps Dryless running. Reopen
+  it from the Windows notification area or the macOS menu bar.
+- Have the camera start on, start off, or remember your last choice. Choose
+  whether to release it when you lock the screen and resume when you return.
+- **Offline mode** disables update checks and external links. You can still
+  monitor blinks and review saved records.
+- Turn off history to stop saving new records. Keep existing records indefinitely
+  or for 90 or 30 days. Export a CSV before shortening the retention period or
+  clearing history if you need a copy.
+
+### Read the rhythm chart
+
+Each cell covers one completed minute. Select one to see its rate. A hollow
+cell means fewer than 30 seconds of usable tracking or no record. A **0**
+means Dryless had enough data and counted no blinks. The average divides
+total blinks by tracked time across qualifying minutes. A given rate keeps
+the same colour across time ranges. Values above 20 blinks/min
+keep their actual numbers and share the last colour.
 
 ### Windows controls
 
@@ -94,7 +110,7 @@ Simplified Chinese.
 ## Screenshots
 
 Each platform shows Monitor, Stats and Settings with example data.
-The monitor previews use a [licensed portrait](#documentation-artwork-credit).
+The Windows monitor preview uses a [licensed portrait](#documentation-artwork-credit).
 They contain no private camera footage.
 
 ### Windows
@@ -139,7 +155,7 @@ See the [contribution guide](.github/CONTRIBUTING.md) and [security policy](.git
 
 ## Documentation artwork credit
 
-The README monitor previews use **“Woman looking at the camera”** by
+The Windows monitor preview uses **“Woman looking at the camera”** by
 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo),
 licensed under the [Unsplash License](https://unsplash.com/license). The
 source image and usage boundary are recorded in

@@ -4,7 +4,7 @@ set -euo pipefail
 app="$1"
 dmg="$2"
 name="$(basename "$app")"
-[[ "$name" == 'Dryless.app' || "$name" == 'Dryless Preview.app' ]]
+[[ "$name" == 'Dryless.app' || "$name" == 'Dryless Preview.app' || "$name" == 'Dryless Preview 031D.app' ]]
 [[ -d "$app" && "$dmg" == *.dmg && ! -e "$dmg" ]]
 tmp="$(mktemp -d)"
 cleanup() {

@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
 )
 import config
 from microbreak import PRESENCE_MINUTES
-from live_metrics import frequency, MIN_VALID_SECONDS
+from live_metrics import frequency, MIN_VALID_SECONDS, normalized_exposure
 from widgets.time_bubble_chart import rate_label
 import theme as T
 from widgets import CameraView, TrendChart
@@ -473,8 +473,8 @@ class MonitorScreen(QWidget):
             if self._history_key != (counts, exposure):
                 self._history_key = counts, exposure
                 self._live_samples = [
-                    (float(count), float(exposure[i])) if count is not None and i < len(exposure)
-                    and exposure[i] >= MIN_VALID_SECONDS else None
+                    (float(count), seconds) if count is not None and i < len(exposure)
+                    and (seconds := normalized_exposure(float(exposure[i]))) >= MIN_VALID_SECONDS else None
                     for i, count in enumerate(counts)
                 ]
                 self.trend.setData([frequency(*item) if item is not None else None for item in self._live_samples])

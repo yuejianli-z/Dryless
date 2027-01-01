@@ -1,4 +1,5 @@
 from enum import Enum
+import math
 import unittest
 from blink_motion import BlinkMotion, EyeState
 from live_metrics import BlinkWindows, Minute, ObservedBlinkWindows, frequency
@@ -6,7 +7,6 @@ from live_metrics import BlinkWindows, Minute, ObservedBlinkWindows, frequency
 
 class LiveMetricsTests(unittest.TestCase):
     def test_non_integer_edge_does_not_stall_or_misplace_blink(self):
-        import math
         for start in (4.0200000000000005, 19.1, 345672.24):
             with self.subTest(start=start):
                 w = BlinkWindows(start)
@@ -132,6 +132,21 @@ class LiveMetricsTests(unittest.TestCase):
 
 
 class ObservedBlinkTests(unittest.TestCase):
+    def test_exposure_tolerance_includes_only_the_closed_interval(self):
+        lower, upper = 30. - 1e-8, 30. + 1e-8
+        below, above = math.nextafter(lower, -math.inf), math.nextafter(upper, math.inf)
+        for seconds, expected in ((below, below), (lower, 30.), (upper, 30.), (above, above)):
+            with self.subTest(seconds=seconds):
+                w = ObservedBlinkWindows(0.)
+                for step in range(240):
+                    w.sample(step / 8, 'open', step == 80)
+                live = w.sample(seconds, 'open', False)
+                rate = 60 / expected if expected >= 30 else None
+                self.assertEqual(frequency(1, seconds), rate)
+                self.assertEqual((live['valid_seconds'], live['rate']), (expected, rate))
+                minute, = w.sample(60., 'resting', False)['completed']
+                self.assertEqual(minute, Minute(0, 1, expected))
+
     def test_valid_time_boundary_matches_rolling_and_saved_minutes(self):
         # Crossing a power of two changes the precision of monotonic timestamps.
         for start in (0., 131061.11, 262140.33):

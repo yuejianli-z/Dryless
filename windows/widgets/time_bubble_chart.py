@@ -20,7 +20,7 @@ import theme as T
 
 def rate_label(value):
     """Never display a positive average as zero at one decimal place."""
-    return '<0.1' if 0 < value < .05 else f'{value:.1f}'
+    return '<0.1' if 0 < value < .1 else f'{value:.1f}'
 
 
 # Shared by the minute strip, rate ring and history. Only the ink saturates

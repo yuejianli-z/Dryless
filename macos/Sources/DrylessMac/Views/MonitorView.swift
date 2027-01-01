@@ -19,7 +19,7 @@ struct MonitorView: View {
         return displayedStamp == controller.readingStamp ? reading ?? value : value
     }
 
-    @State private var window: SessionWindow = .automatic
+    @State private var window: SessionWindow = .initialWindow
     private let gap: CGFloat = 16
 
     var body: some View {
@@ -62,10 +62,24 @@ struct MonitorView: View {
     private var cameraPanel: some View {
         AppCard(spacing: 12, fillsHeight: true) {
             SectionHeader(
-                title: copy(zh: "实时监测", en: "Live monitor"),
+                title: controller.cameraFree ? copy(zh: "模拟监测", en: "Sample session") :
+                    copy(zh: "实时监测", en: "Live monitor"),
                 subtitle: cameraSubtitle
             )
 
+            #if DRYLESS_CAMERA_FREE
+            VStack(spacing: 10) {
+                BrandEyeImage(state: .closed, size: 46, tint: BrandPalette.sage)
+                Text(copy(zh: "仅使用模拟记录", en: "Synthetic records only"))
+                    .font(.headline)
+                Text(copy(zh: "试用版不会打开摄像头或请求权限。", en: "No camera access or permission prompts."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .panelSurface(inset: true)
+            #else
             CameraPreviewView(
                 feed: controller.camera.preview,
                 state: controller.camera.state,
@@ -76,6 +90,8 @@ struct MonitorView: View {
                 onCameraAction: controller.toggleCamera
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            #endif
 
             HStack(spacing: 0) {
                 CompactMetric(
@@ -90,12 +106,12 @@ struct MonitorView: View {
                     title: copy(zh: "当前频率", en: "Current rate"),
                     value: controller.snapshot.blinkRate.map { "\(Formatters.rate($0))/min" } ?? "-",
                     systemImage: "speedometer",
-                    tint: controller.snapshot.blinkRate.map(BrandPalette.rate) ?? .secondary
+                    tint: .primary
                 )
                 metricDivider
                 CompactMetric(
                     title: copy(zh: "持续睁眼", en: "Eyes open"),
-                    value: elapsed.map { String(format: "%04.1fs", $0) } ?? "-",
+                    value: elapsed.map(Formatters.seconds) ?? "-",
                     systemImage: "timer",
                     tint: controller.snapshot.alertLevel == nil ? .primary : BrandPalette.warning
                 )
@@ -126,6 +142,16 @@ struct MonitorView: View {
                 .frame(width: 130)
             }
 
+            HStack(spacing: 4) {
+                Text(copy(zh: "窗口均值", en: "Window average"))
+                    .foregroundStyle(.secondary)
+                Text(windowMeanText)
+                    .fontWeight(.semibold)
+                Spacer(minLength: 0)
+            }
+            .font(.caption.monospacedDigit())
+            .help(copy(zh: "合格分钟的眨眼总数 ÷ 总有效时长（分钟）", en: "Total blinks per valid minute of observation"))
+            RateLegend(language: controller.language)
             MinuteStripChart(
                 records: Array(controller.snapshot.recentMinutes.suffix(windowSize)),
                 language: controller.language,
@@ -143,7 +169,6 @@ struct MonitorView: View {
             HStack(spacing: 18) {
                 RateRingView(
                     rate: controller.snapshot.blinkRate,
-                    alertLevel: controller.snapshot.alertLevel,
                     size: 132, visible: windowVisible
                 )
 
@@ -251,7 +276,7 @@ struct MonitorView: View {
 
             Spacer(minLength: 8)
 
-            if controller.camera.state.canStart {
+            if !controller.cameraFree && controller.camera.state.canStart {
                 Button {
                     controller.startCamera()
                 } label: {
@@ -267,6 +292,9 @@ struct MonitorView: View {
     }
 
     private var statusDetail: String {
+        if controller.cameraFree {
+            return copy(zh: "圆环显示最近 60 秒的模拟频率。", en: "The ring shows a simulated 60-second rate.")
+        }
         switch controller.primaryState {
         case .person: return copy(zh: "微休息继续计时，眨眼监测已暂停。", en: "Break timer active. Blink tracking paused.")
         case .checking: return copy(zh: "正在检查画面中是否有人。", en: "Checking for a person in view.")
@@ -278,7 +306,7 @@ struct MonitorView: View {
         case .alert:
             return copy(zh: "轻轻眨一下即可重新计时。", en: "Blink gently to reset the timer.")
         case .paused:
-            return copy(zh: "仍在检测和记录，只暂停自动提醒。", en: "Tracking continues with reminders paused.")
+            return copy(zh: "只暂停自动提醒，仍在监测眨眼。", en: "Tracking continues with reminders paused.")
         case .microbreak:
             return copy(zh: "看向远处，休息约 20 秒。", en: "Look into the distance for about 20 seconds.")
         case .calibrating:
@@ -291,6 +319,7 @@ struct MonitorView: View {
     }
 
     private var actionTitle: String {
+        if controller.cameraFree { return copy(zh: "离线试用", en: "Offline preview") }
         switch controller.primaryState {
         case .cameraOff: return copy(zh: "准备开始时开启摄像头", en: "Start the camera when you are ready")
         case .starting: return copy(zh: "正在连接摄像头", en: "Connecting to the camera")
@@ -309,6 +338,9 @@ struct MonitorView: View {
     }
 
     private var actionDetail: String {
+        if controller.cameraFree {
+            return copy(zh: "点选分钟格查看频率，切换窗口比较均值。", en: "Select a minute or change the window to compare rates.")
+        }
         switch controller.primaryState {
         case .monitoring, .sideView:
             return copy(zh: "每次眨眼后，睁眼计时从零开始。", en: "Each blink resets the open-eye timer.")
@@ -317,7 +349,9 @@ struct MonitorView: View {
         case .cameraUnavailable, .cameraError:
             return copy(zh: "连接摄像头后可再次尝试。", en: "Reconnect a camera, then try again.")
         case .paused:
-            return copy(zh: "眨眼计数和本地历史仍会继续。", en: "Blink counting and local history continue.")
+            return controller.settingsStore.settings.saveHistory
+                ? copy(zh: "眨眼计数和本地历史仍会继续。", en: "Blink counting and local history continue.")
+                : copy(zh: "继续计数，不保存历史。", en: "Blink counting continues without saving history.")
         default:
             return statusDetail
         }
@@ -325,6 +359,12 @@ struct MonitorView: View {
 
     private var actionIcon: String { controller.primaryState.systemImage }
     private var actionTint: Color { controller.primaryState.tint }
+
+    private var windowMeanText: String {
+        let records = Array(controller.snapshot.recentMinutes.suffix(windowSize))
+        guard let rate = MinuteStrip.weightedRate(for: records) else { return "–" }
+        return Formatters.rate(rate) + copy(zh: " 次/分", en: " /min")
+    }
 
     private var windowSize: Int { window.count(for: controller.snapshot.recentMinutes.count) }
 
@@ -411,6 +451,16 @@ private struct CompactMetric: View {
     var brandEyeState: BrandEyeState? = nil
     var tint: Color
 
+    // Reserve identical glyphs before SwiftUI scales a narrow metric. Trailing
+    // alignment alone shifts the decimal when the second digit triggers scaling.
+    private var alignedValue: AttributedString {
+        guard let decimal = value.firstIndex(of: ".") else { return AttributedString(value) }
+        let digits = value.distance(from: value.startIndex, to: decimal)
+        var space = AttributedString(String(repeating: "0", count: max(0, 3 - digits)))
+        space.foregroundColor = .clear
+        return space + AttributedString(value)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
@@ -426,13 +476,13 @@ private struct CompactMetric: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
 
-            Text(value)
-                .monospacedDigit()
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
+            Text(alignedValue)
+                .accessibilityLabel(Text(value))
+                .font(.system(size: 18, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(tint)
                 .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .minimumScaleFactor(0.45)
+                .frame(maxWidth: .infinity, alignment: value == "-" ? .center : .trailing)
         }
         .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)

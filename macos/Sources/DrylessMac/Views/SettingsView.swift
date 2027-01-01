@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct SettingsView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var controller: AppController
     @State private var advancedOpen: Bool
     @EnvironmentObject private var updates: ReleaseCheck
@@ -18,16 +19,20 @@ struct SettingsView: View {
     var body: some View {
         HiddenScrollerScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                if controller.readmeDemo == nil {
+                    StartupAndPrivacyView(controller: controller)
+                }
                 reminderSettings
                 soundSettings
-                cameraSettings
+                if !controller.cameraFree { cameraSettings }
                 advancedSettings
-                languageAndPrivacy
+                languageAndAppearance
                 if controller.readmeDemo == nil {
                     updateSettings
+                        .disabled(updates.offline)
                 }
 
-                if let error = settingsStore.loadError ?? controller.audioError {
+                if let error = settingsStore.loadError ?? controller.audioError ?? controller.historyError {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(BrandPalette.danger)
@@ -45,9 +50,9 @@ struct SettingsView: View {
     private var updateSettings: some View {
         SettingsGroup(
             title: copy(zh: "软件更新", en: "Software updates"),
-            subtitle: updates.stableBuild
-                ? copy(zh: "仅查询 GitHub 上的正式版。", en: "Checks stable releases on GitHub.")
-                : copy(zh: "试用版仅手动检查 GitHub 正式版。", en: "Preview builds check GitHub only on request.")
+            subtitle: !updates.stableBuild ? copy(zh: "预览版不检查更新。", en: "Update checks are disabled in previews.")
+                : updates.offline ? copy(zh: "离线模式下已停用。", en: "Disabled in offline mode.")
+                : copy(zh: "仅查询 GitHub 上的正式版。", en: "Checks stable releases on GitHub.")
         ) {
             HStack(spacing: 12) {
                 BrandEyeImage(state: controller.menuBarEyeState, size: 24)
@@ -69,8 +74,13 @@ struct SettingsView: View {
                          : copy(zh: "检查更新", en: "Check for updates"))
                         .frame(minWidth: 116)
                 }
-                .disabled(updates.status == .checking)
+                .disabled(!updates.stableBuild || updates.offline || updates.status == .checking)
             }
+            HStack(spacing: 16) {
+                Button(copy(zh: "项目主页", en: "Project page")) { openProject(issues: false) }
+                Button(copy(zh: "问题反馈", en: "Report an issue")) { openProject(issues: true) }
+            }
+            .buttonStyle(.link)
             if let version = updates.available {
                 Divider()
                 HStack {
@@ -93,6 +103,12 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private func openProject(issues: Bool) {
+        guard !updates.offline, !settingsStore.settings.offlineMode, controller.readmeDemo == nil,
+              let project = URL(string: "https://github.com/yuejianli-z/Dryless") else { return }
+        openURL(issues ? project.appendingPathComponent("issues") : project)
     }
 
     private var updateMessage: String? {
@@ -329,7 +345,7 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var languageAndPrivacy: some View {
+    private var languageAndAppearance: some View {
         SettingsGroup(
             title: L10n.text("settings_language", controller.language),
             subtitle: copy(zh: "更改立即生效。", en: "Changes take effect immediately.")
@@ -363,17 +379,6 @@ struct SettingsView: View {
                     .frame(maxWidth: 280)
                     Spacer()
                 }
-            }
-            Divider()
-
-            Label {
-                Text(L10n.text("privacy_note", controller.language))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: "hand.raised")
-                    .foregroundStyle(BrandPalette.sage)
             }
         }
     }
@@ -432,7 +437,7 @@ struct SettingsView: View {
     }
 }
 
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     var title: String
     var subtitle: String
     @ViewBuilder var content: Content

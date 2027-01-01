@@ -398,6 +398,13 @@ func checkSettingsPersistenceAndBackwardDefaults() throws {
 }
 
 let checks: [(String, () throws -> Void)] = [
+    ("startup and privacy migration", checkStartupAndPrivacy),
+    ("overlapping camera interruptions", checkCameraInterruptions),
+    ("rest and frame timeout", checkRestRateAndFrameTimeout),
+    ("minute strip labels", checkMinuteStripLabels),
+    ("continuous rate scale and minute tints", checkRateScale),
+    ("history privacy lifecycle", checkHistoryPrivacyLifecycle),
+    ("history retention and clear", checkHistoryRetention),
     ("protected CSV export", checkExportProtection),
     ("first-open display and bounded interpolation", checkReadingClock),
     ("adaptive capture and measured intervals", checkCapturePolicy),

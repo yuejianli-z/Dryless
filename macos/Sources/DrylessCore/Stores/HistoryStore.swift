@@ -19,6 +19,24 @@ public enum HistoryStoreError: LocalizedError {
     }
 }
 
+/// History and export writes run on a dispatch queue, outside the caller's Swift task.
+/// Serialize cancellation with only the final rename, never the data write.
+public final class HistoryExportToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    public init() {}
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+    public func cancel() { lock.withLock { cancelled = true } }
+
+    fileprivate func publish(_ rename: () throws -> Void) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try rename()
+        }
+    }
+}
+
 public final class HistoryStore {
     private struct Payload: Codable {
         var version = 2
@@ -48,6 +66,7 @@ public final class HistoryStore {
 
     public var storageDirectory: URL { fileURL.deletingLastPathComponent() }
     private let fileURL: URL
+    private var backupURL: URL { fileURL.deletingPathExtension().appendingPathExtension("legacy-backup.json") }
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -60,13 +79,92 @@ public final class HistoryStore {
         decoder.dateDecodingStrategy = .iso8601
     }
 
-    public func appendMinute(_ record: MinuteBlinkRecord) throws {
+    public func appendMinute(_ record: MinuteBlinkRecord, retention: HistoryRetention = .forever,
+                             token: HistoryExportToken? = nil) throws {
+        guard token?.isCancelled != true else { return }
+        let cutoff = retention.cutoff(now: Date(), calendar: .current)
+        if let cutoff, record.bucketStart < cutoff { return }
         var decoded = try loadDecoded()
         if decoded.isLegacy {
+            if let cutoff { try pruneFile(fileURL, before: cutoff, calendar: .current) }
             try backupLegacyFileIfNeeded()
         }
+        if let cutoff { decoded.records.removeAll { $0.bucketStart < cutoff } }
         decoded.records.append(record)
-        try save(records: decoded.records)
+        let data = try encoder.encode(Payload(records: decoded.records))
+        guard token?.isCancelled != true else { return }
+        try FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        if let token {
+            do { try publish(data, to: fileURL, token: token) }
+            catch is CancellationError where token.isCancelled { return }
+        } else {
+            try data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    // Apply the same policy to migration backups. Never scan the user's export folder.
+    public func prune(_ retention: HistoryRetention, now: Date = Date(), calendar: Calendar = .current) throws {
+        guard let cutoff = retention.cutoff(now: now, calendar: calendar) else { return }
+        try forEachHistoryFile { try pruneFile($0, before: cutoff, calendar: calendar) }
+    }
+
+    // A damaged main file must not prevent cleanup of an independent backup.
+    private func forEachHistoryFile(_ action: (URL) throws -> Void) throws {
+        var failure: Error?
+        for url in [fileURL, backupURL] {
+            do { try action(url) }
+            catch { failure = error }
+        }
+        if let failure { throw failure }
+    }
+
+    // Filter the original JSON structure. The display decoder normalizes legacy
+    // minutes and cannot round-trip unknown fields or unparseable observations.
+    private func pruneFile(_ url: URL, before cutoff: Date, calendar: Calendar) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let data = try Data(contentsOf: url)
+        let payload = try? decoder.decode(Payload.self, from: data)
+        if let payload, !payload.records.contains(where: { $0.bucketStart < cutoff }) { return }
+        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw HistoryStoreError.unrecognizedFormat
+        }
+        if let rows = root["records"] as? [Any] {
+            guard let payload, payload.records.count == rows.count else { throw HistoryStoreError.unrecognizedFormat }
+            let kept = rows.indices.filter { payload.records[$0].bucketStart >= cutoff }
+            root["records"] = kept.map { rows[$0] }
+        } else {
+            let formatter = Self.legacyFormatter(timeZone: calendar.timeZone)
+            func expired(_ key: String) throws -> Bool {
+                guard let day = formatter.date(from: key), formatter.string(from: day) == key else {
+                    throw HistoryStoreError.unrecognizedFormat
+                }
+                return day < cutoff
+            }
+            if var days = root["days"] as? [String: Any] {
+                let obsolete = try days.keys.filter { try expired($0) }
+                guard !obsolete.isEmpty else { return }
+                for key in obsolete { days.removeValue(forKey: key) }
+                root["days"] = days
+            } else if let key = root["date"] as? String, root["history"] is [Any] {
+                guard try expired(key) else { return }
+                root.removeValue(forKey: "date")
+                root.removeValue(forKey: "history")
+                root["days"] = [String: Any]()
+            } else {
+                throw HistoryStoreError.unrecognizedFormat
+            }
+        }
+        try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .prettyPrinted])
+            .write(to: url, options: .atomic)
+    }
+
+    public func clear() throws {
+        try forEachHistoryFile { url in
+            var directory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) else { return }
+            guard !directory.boolValue else { throw CocoaError(.fileWriteInvalidFileName) }
+            try FileManager.default.removeItem(at: url)
+        }
     }
 
     public func appendMinute(blinks: Int, minuteStart: Date = Date()) throws {
@@ -91,7 +189,7 @@ public final class HistoryStore {
     ) throws -> HistoryReport {
         let start = calendar.startOfDay(for: min(startDate, endDate))
         let end = calendar.startOfDay(for: max(startDate, endDate))
-        let dayAfterEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
+        let dayAfterEnd = nextDay(after: end, calendar: calendar)
         let selected = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < dayAfterEnd }
         let valid = selected.filter { $0.rateSeconds > 0 }
         let total = valid.compactMap(\.blinks).reduce(0, +)
@@ -127,8 +225,8 @@ public final class HistoryStore {
         calendar: Calendar = .current
     ) throws -> [DailyBlinkStats] {
         let end = calendar.startOfDay(for: now)
-        let start = calendar.date(byAdding: .day, value: -(max(1, days) - 1), to: end) ?? end
-        let afterEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
+        let start = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -(max(1, days) - 1), to: end) ?? end)
+        let afterEnd = nextDay(after: end, calendar: calendar)
         let records = try loadRecords().filter { $0.bucketStart >= start && $0.bucketStart < afterEnd && $0.rateSeconds > 0 }
         let grouped = Dictionary(grouping: records) { calendar.startOfDay(for: $0.bucketStart) }
         return dates(from: start, through: end, calendar: calendar).compactMap { day in
@@ -163,10 +261,10 @@ public final class HistoryStore {
         }
     }
 
-    public func csv(from startDate: Date, through endDate: Date, calendar: Calendar = .current) throws -> String {
+    public func csv(from startDate: Date, through endDate: Date, calendar: Calendar = .current,
+                    token: HistoryExportToken? = nil) throws -> String {
         let start = calendar.startOfDay(for: min(startDate, endDate))
-        let end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: max(startDate, endDate)))
-            ?? max(startDate, endDate).addingTimeInterval(86_400)
+        let end = nextDay(after: max(startDate, endDate), calendar: calendar)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let local = DateFormatter()
@@ -176,6 +274,7 @@ public final class HistoryStore {
         local.dateFormat = "yyyy-MM-dd,HH:mm"
         var rows = ["bucket_start,local_date,local_time,blinks,valid_seconds,session_id,missing_reason"]
         for record in try loadRecords().filter({ $0.bucketStart >= start && $0.bucketStart < end }) {
+            if token?.isCancelled == true { throw CancellationError() }
             rows.append([
                 formatter.string(from: record.bucketStart),
                 local.string(from: record.bucketStart),
@@ -218,7 +317,7 @@ public final class HistoryStore {
             while cursor < records.count && records[cursor].bucketStart < endDate { cursor += 1 }
             return Array(records[first..<cursor])
         }
-        let rangeEnd = calendar.date(byAdding: .day, value: 1, to: end) ?? end.addingTimeInterval(86_400)
+        let rangeEnd = nextDay(after: end, calendar: calendar)
         var naturalStart = periodStart(containing: start, grain: grain, calendar: calendar)
         var periods: [HistoryPeriod] = []
         while naturalStart < rangeEnd {
@@ -269,15 +368,22 @@ public final class HistoryStore {
         }
     }
 
+    // Some regions skip midnight. Adding one day to 01:00 would include
+    // the first hour of the next date in reports and exports.
+    private func nextDay(after date: Date, calendar: Calendar) -> Date {
+        calendar.dateInterval(of: .day, for: date)?.end ?? calendar.startOfDay(for: date).addingTimeInterval(86_400)
+    }
+
     private func nextPeriod(after date: Date, grain: HistoryGrain, calendar: Calendar) -> Date {
         let component: Calendar.Component
         switch grain {
         case .hour: component = .hour
         case .week: component = .weekOfYear
         case .month: component = .month
-        default: component = .day
+        default: return nextDay(after: date, calendar: calendar)
         }
-        return calendar.date(byAdding: component, value: 1, to: date) ?? date.addingTimeInterval(86_400)
+        let next = calendar.date(byAdding: component, value: 1, to: date) ?? date.addingTimeInterval(86_400)
+        return grain == .hour ? next : calendar.startOfDay(for: next)
     }
 
     private func dates(from start: Date, through end: Date, calendar: Calendar) -> [Date] {
@@ -285,7 +391,8 @@ public final class HistoryStore {
         var cursor = start
         while cursor <= end {
             result.append(cursor)
-            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor), next > cursor else { break }
+            let next = nextDay(after: cursor, calendar: calendar)
+            guard next > cursor else { break }
             cursor = next
         }
         return result
@@ -305,6 +412,15 @@ public final class HistoryStore {
         throw HistoryStoreError.unrecognizedFormat
     }
 
+    private static func legacyFormatter(timeZone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }
+
     private func decodeWindowsLegacy(_ data: Data) -> [MinuteBlinkRecord]? {
         guard let value = try? JSONSerialization.jsonObject(with: data),
               let root = value as? [String: Any] else { return nil }
@@ -317,52 +433,77 @@ public final class HistoryStore {
             return nil
         }
 
-        let dayFormatter = DateFormatter()
-        dayFormatter.calendar = Calendar(identifier: .gregorian)
-        dayFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dayFormatter.dateFormat = "yyyy-MM-dd"
+        let dayFormatter = Self.legacyFormatter(timeZone: .current)
         var records: [MinuteBlinkRecord] = []
         for (dayText, rawEntries) in days {
-            guard let day = dayFormatter.date(from: dayText), let entries = rawEntries as? [[String: Any]] else { continue }
-            for (index, entry) in entries.enumerated() {
-                guard let number = entry["blinks"] as? NSNumber,
-                      CFGetTypeID(number) != CFBooleanGetTypeID(),
-                      number.intValue >= 0 else { continue }
-                let offset: TimeInterval
-                if let time = entry["time"] as? String {
-                    let parts = time.split(separator: ":").compactMap { Int($0) }
-                    offset = parts.count >= 2 ? TimeInterval(parts[0] * 3_600 + parts[1] * 60) : TimeInterval(index * 60)
-                } else if let minute = entry["minute"] as? NSNumber {
-                    offset = TimeInterval(max(0, minute.intValue) * 60)
-                } else {
-                    offset = TimeInterval(index * 60)
+            guard let day = dayFormatter.date(from: dayText), let entries = rawEntries as? [Any] else { continue }
+            for (index, raw) in entries.enumerated() {
+                guard let entry = raw as? [String: Any] else { continue }
+                var seconds: Double?
+                if let value = entry["valid_seconds"], !(value is NSNull) {
+                    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                          (0...60).contains(n.doubleValue) else { continue }
+                    seconds = LiveBlinkWindow.normalizedExposure(n.doubleValue)
                 }
-                records.append(MinuteBlinkRecord(bucketStart: day.addingTimeInterval(offset), blinks: number.intValue, sessionID: "windows-legacy"))
+                let missing = (seconds ?? 60) < LiveBlinkWindow.minimumValidSeconds
+                var blinks: Int?
+                if !missing {
+                    guard let n = entry["blinks"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                          let count = Int(exactly: n.doubleValue), count >= 0 else { continue }
+                    blinks = count
+                }
+                var minute = min(index, 1439)
+                if let time = entry["time"] as? String {
+                    let parts = time.split(separator: ":")
+                    if parts.count >= 2, let hour = Int(parts[0]), let m = Int(parts[1]),
+                       (0..<24).contains(hour), (0..<60).contains(m) { minute = hour * 60 + m }
+                } else if let m = entry["minute"] as? NSNumber, (0..<1440).contains(m.intValue) {
+                    minute = m.intValue
+                }
+                let stamp = Calendar.current.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day)
+                records.append(MinuteBlinkRecord(bucketStart: stamp ?? day, blinks: blinks,
+                                                 validSeconds: seconds, sessionID: "windows-legacy",
+                                                 missingReason: missing ? "insufficient_tracking" : nil))
             }
         }
         return records
     }
 
-    private func save(records: [MinuteBlinkRecord]) throws {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try encoder.encode(Payload(records: records)).write(to: fileURL, options: [.atomic])
-    }
-
     private func backupLegacyFileIfNeeded() throws {
-        let backup = fileURL.deletingPathExtension().appendingPathExtension("legacy-backup.json")
-        guard !FileManager.default.fileExists(atPath: backup.path) else { return }
-        try FileManager.default.copyItem(at: fileURL, to: backup)
+        guard !FileManager.default.fileExists(atPath: backupURL.path) else { return }
+        try FileManager.default.copyItem(at: fileURL, to: backupURL)
     }
 
     public func exportCSV(from start: Date, through end: Date, to target: URL,
-                          calendar: Calendar = .current) throws {
+                          calendar: Calendar = .current, token: HistoryExportToken = HistoryExportToken()) throws {
         guard target.isFileURL, target.pathExtension.lowercased() == "csv",
               target.standardizedFileURL != fileURL.standardizedFileURL else {
             throw CocoaError(.fileWriteInvalidFileName)
         }
-        let data = try csv(from: start, through: end, calendar: calendar)
+        guard !token.isCancelled else { throw CancellationError() }
+        let data = try csv(from: start, through: end, calendar: calendar, token: token)
+        try publish(Data(("\u{feff}" + data).utf8), to: target, token: token)
+    }
+
+    private func publish(_ data: Data, to target: URL, token: HistoryExportToken) throws {
         try Task.checkCancellation()
-        try Data(("\u{feff}" + data).utf8).write(to: target, options: .atomic)
+        guard !token.isCancelled else { throw CancellationError() }
+        let files = FileManager.default
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                    appropriateFor: target.deletingLastPathComponent(), create: true)
+        defer { try? files.removeItem(at: staging) }
+        let temporary = staging.appendingPathComponent(target.lastPathComponent)
+        try data.write(to: temporary, options: .withoutOverwriting)
+        try token.publish {
+            try Task.checkCancellation()
+            var directory: ObjCBool = false
+            if files.fileExists(atPath: target.path, isDirectory: &directory) {
+                guard !directory.boolValue else { throw CocoaError(.fileWriteInvalidFileName) }
+                _ = try files.replaceItemAt(target, withItemAt: temporary)
+            } else {
+                try files.moveItem(at: temporary, to: target)
+            }
+        }
     }
 
     public func exportSnapshot() -> HistoryStore {

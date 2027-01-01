@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import DrylessCore
 import Foundation
 
@@ -25,6 +26,15 @@ import Foundation
             try encoder.encode(Payload(records: records)).write(to: root.appendingPathComponent("blink_data.json"))
         }
         let controller = AppController(settingsStore: settings, historyStore: store)
+        var states: [CameraState] = []
+        let observer = controller.camera.$state.sink { states.append($0) }
+        controller.camera.startReadmeDemo(settings: cfg, image: nil)
+        controller.camera.suspend()
+        precondition(Array(states.suffix(3)) == [.starting, .running, .stopping])
+        controller.camera.startReadmeDemo(settings: cfg, image: nil)
+        controller.camera.stop()
+        precondition(!controller.cameraIsOnOrStarting, "A queued lock must not remember a stopped camera")
+        observer.cancel()
         controller.camera.startReadmeDemo(settings: cfg, image: nil)
         precondition(controller.camera.state == .running)
         let origin = ProcessInfo.processInfo.systemUptime
@@ -60,6 +70,33 @@ import Foundation
         precondition(rows.count == (bulk ? 86_401 : 1) && rows.last?.blinks == 7 && controller.historyError == nil)
         precondition(controller.alertCounts.values.reduce(0, +) == 7 && controller.audioError == nil)
         precondition(maxLag < 0.25, "Main queue stalled beyond the watchdog limit")
+        precondition(Formatters.seconds(2.3) == "2.3s" && Formatters.seconds(10.1) == "10.1s")
+        precondition(controller.hasTracked)
+        controller.togglePause()
+        controller.updateSettings { $0.saveHistory = false; $0.offlineMode = true }
+        ReleaseCheck.shared.checkNow()
+        precondition(ReleaseCheck.shared.offline && ReleaseCheck.shared.status == .idle)
+        let eyes = EyeMeasurement(faceDetected: true, leftOpenness: 0.3, rightOpenness: 0.3)
+        var result = BlinkDetectionResult.missing(totalBlinks: 8)
+        result.state = .open
+        let sample = FrameObservation(eyes: eyes, result: result, landmarks: nil,
+                                      quality: .ok, sampleHz: 20, meshHz: 10, reused: false)
+        controller.camera.onMeasurement?(sample, origin + 121)
+        precondition(controller.snapshot.totalBlinks == 8 && controller.snapshot.recentMinutes.count == 2)
+        controller.updateSettings { $0.saveHistory = true }
+        controller.camera.onMeasurement?(sample, origin + 181)
+        let afterToggle = try await controller.readHistory { try $0.loadRecords() }
+        precondition(afterToggle.count == rows.count, "Do not backfill disabled or mixed minutes")
+        controller.camera.onMeasurement?(sample, origin + 241)
+        controller.clearHistory()
+        controller.camera.onMeasurement?(sample, origin + 301)
+        let afterClear = try await controller.readHistory { try $0.loadRecords() }
+        precondition(afterClear.isEmpty && controller.snapshot.recentMinutes.isEmpty,
+                     "Queued and partial records must not reappear after clearing")
+        controller.camera.onMeasurement?(sample, origin + 361)
+        let afterRestart = try await controller.readHistory { try $0.loadRecords() }
+        precondition(afterRestart.count == 1 && controller.snapshot.recentMinutes.count == 1 &&
+                     controller.historyError == nil && controller.maintenanceError == nil)
         controller.shutdown()
     }
 }

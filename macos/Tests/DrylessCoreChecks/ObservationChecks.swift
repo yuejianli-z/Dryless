@@ -235,7 +235,16 @@ func checkReleasePolicy() throws {
     try expect(GitHubRelease.version("3.04.5") == nil && GitHubRelease.version("1.3.5-beta") == nil, "Stable versions only")
     try expect(!GitHubRelease.canCheck(stable: true, automatic: false, demo: false, manual: false), "Respect opt-out")
     try expect(!GitHubRelease.canCheck(stable: false, automatic: true, demo: false, manual: false), "No polling in preview")
-    try expect(GitHubRelease.canCheck(stable: false, automatic: false, demo: false, manual: true), "Preview manual checks")
+    try expect(!GitHubRelease.canCheck(stable: false, automatic: false, demo: false, manual: true), "No manual checks in preview")
+    try expect(GitHubRelease.canCheck(stable: true, automatic: false, demo: false, manual: true), "Stable manual checks remain available")
+    let bundleID = "com.yuejianli.dryless.mac"
+    try expect(GitHubRelease.isStableBuild(bundleID: bundleID, version: "0.3.1", build: "0.3.1"), "Stable application identity")
+    for suffix in [".preview", ".preview.031d", ".debug"] {
+        try expect(!GitHubRelease.isStableBuild(bundleID: bundleID + suffix, version: "0.3.1", build: "0.3.1"),
+                   "Non-production bundle cannot check regardless of build number")
+    }
+    try expect(!GitHubRelease.isStableBuild(bundleID: bundleID, version: "0.3.1", build: "301.1"),
+               "A preview build number disables checks")
     try expect(!GitHubRelease.canCheck(stable: true, automatic: true, demo: true, manual: true), "Demo stays offline")
     try expect(GitHubRelease.delay(now: 86400, lastAttempt: 1) == 1 &&
                GitHubRelease.delay(now: 86401, lastAttempt: 1) == 0 &&
@@ -257,10 +266,9 @@ func checkReleasePolicy() throws {
     try expect(checkAssets(nil) == .missingPackage, "A newer tag without Mac assets must not prompt")
     try expect(checkAssets(nil, local: "0.3.1") == .current && checkAssets([], local: "0.4.0") == .current,
                "Already current or newer installs need no Mac package")
-    try expect(checkAssets([mac]) == .available("0.3.1") &&
-               checkAssets([mac], local: "0.3.1", stable: false) == .available("0.3.1"),
-               "A complete Mac package is available to older installs and same-version previews")
-    try expect(checkAssets([], local: "0.3.1", stable: false) == .missingPackage, "Preview needs a Mac package too")
+    try expect(checkAssets([mac]) == .available("0.3.1"), "A complete Mac package is available to older installs")
+    try expect(checkAssets([mac], stable: false) == .current &&
+               checkAssets([mac], local: "0.3.1", stable: false) == .current, "Previews never advertise an update")
     let invalidFields: [(String, Any)] = [
         ("name", "Dryless-0.3.1-Windows-x64.exe"), ("state", "starter"),
         ("size", 0), ("size", -1), ("size", true), ("size", "1024"), ("size", 1.5),

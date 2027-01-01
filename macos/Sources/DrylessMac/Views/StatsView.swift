@@ -11,11 +11,21 @@ struct StatsView: View {
     @State private var endDate = Date()
     @State private var reloadTask: Task<Void, Never>?
     @State private var report: HistoryReport?
-    @State private var sessionWindow: SessionWindow = .automatic
+    @State private var sessionWindow: SessionWindow = .initialWindow
 
     var body: some View {
         HiddenScrollerScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !controller.settingsStore.settings.saveHistory {
+                    Label(copy(zh: "历史保存已关闭，本次监测继续计数。",
+                               en: "History saving is off. Live counts continue."), systemImage: "eye")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if controller.cameraFree {
+                    Label(copy(zh: "模拟数据 · 每次启动重新生成，不读取个人历史。", en: "New sample data on every launch. Personal history is never read."), systemImage: "chart.bar")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 rangeControls
                 summaryGrid
                 trendPanel
@@ -41,6 +51,7 @@ struct StatsView: View {
             reload()
         }
         .onChange(of: requestedGrain) { _, _ in reload() }
+        .onChange(of: controller.historyRevision) { _, _ in reload() }
         .onChange(of: startDate) { _, _ in if range == .custom { reload() } }
         .onChange(of: endDate) { _, _ in if range == .custom { reload() } }
         // The rolling history is capped at 60 records. Its count then stops changing.
@@ -104,7 +115,7 @@ struct StatsView: View {
             case nil:
                 EmptyView()
             }
-            if let error = controller.historyError {
+            if let error = controller.maintenanceError ?? controller.historyError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(BrandPalette.danger)
@@ -135,7 +146,7 @@ struct StatsView: View {
             )
             StatusTile(
                 title: copy(zh: "记录时长", en: "Recorded time"),
-                value: Formatters.rate(summary.durationMinutes),
+                value: Formatters.oneDecimal(summary.durationMinutes),
                 unit: copy(zh: "分钟", en: "min"),
                 systemImage: "clock",
                 tint: .primary
@@ -186,8 +197,7 @@ struct StatsView: View {
             AppCard(spacing: 12, fillsHeight: true) {
                 HStack(alignment: .top, spacing: 12) {
                     SectionHeader(
-                        title: copy(zh: "本次记录", en: "This session"),
-                        subtitle: copy(zh: "灰色表示缺测", en: "Gray means missing")
+                        title: copy(zh: "本次记录", en: "This session")
                     )
                     Spacer()
                     Picker(copy(zh: "窗口", en: "Window"), selection: $sessionWindow) {
@@ -199,13 +209,14 @@ struct StatsView: View {
                     .pickerStyle(.segmented)
                     .frame(width: 210)
                 }
+                RateLegend(language: controller.language)
                 MinuteStripChart(
                     records: recentRecords,
                     language: controller.language,
                     slotCount: sessionWindow.count(for: controller.snapshot.recentMinutes.count)
                 )
                 .equatable()
-                .frame(height: 126)
+                .frame(height: 92)
                 HStack {
                     Label(copy(zh: "有效 \(validRecentMinutes)", en: "Valid \(validRecentMinutes)"), systemImage: "checkmark.circle")
                     Spacer()
@@ -361,6 +372,14 @@ enum SessionWindow: String, CaseIterable, Identifiable {
     case fifteen
     case thirty
     case sixty
+
+    static var initialWindow: Self {
+        #if DRYLESS_CAMERA_FREE
+        return .fifteen
+        #else
+        return .automatic
+        #endif
+    }
 
     var id: String { rawValue }
 

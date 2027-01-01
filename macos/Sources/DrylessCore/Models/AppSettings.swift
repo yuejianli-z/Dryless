@@ -18,6 +18,24 @@ public enum SoundTheme: String, Codable, CaseIterable, Equatable, Identifiable {
     }
 }
 
+public enum CameraStartup: String, Codable, CaseIterable {
+    case remember, off, on
+}
+
+public enum HistoryRetention: Int, Sendable, Codable, CaseIterable {
+    case forever = 0, ninetyDays = 90, thirtyDays = 30
+
+    public func isShorter(than previous: Self) -> Bool {
+        self != .forever && (previous == .forever || rawValue < previous.rawValue)
+    }
+
+    public func cutoff(now: Date, calendar: Calendar) -> Date? {
+        guard self != .forever else { return nil }
+        return calendar.date(byAdding: .day, value: 1 - rawValue, to: calendar.startOfDay(for: now))
+            .map { calendar.startOfDay(for: $0) }
+    }
+}
+
 public struct AppSettings: Codable, Equatable {
     public var alertDelaySeconds: Int
     public var escalationIntervalSeconds: Int
@@ -32,7 +50,25 @@ public struct AppSettings: Codable, Equatable {
     public var soundTheme: SoundTheme
     public var previewVisible: Bool
     public var cameraEnabledOnLaunch: Bool
+    public var cameraStartup: CameraStartup = .remember
+    public var loginPromptHandled = false
+    public var backgroundAtLogin = true
+    public var keepRunningOnClose = true
+    public var pauseOnLock = true
+    public var resumeOnUnlock = true
+    public var saveHistory = true
+    public var historyRetention: HistoryRetention = .forever
+    public var offlineMode = false
     public var language: AppLanguage
+
+    public var shouldStartCamera: Bool {
+        cameraStartup == .on || (cameraStartup == .remember && cameraEnabledOnLaunch)
+    }
+
+    public mutating func setCameraStartup(_ choice: CameraStartup, active: Bool) {
+        cameraStartup = choice
+        if choice == .remember { cameraEnabledOnLaunch = active }
+    }
 
     public static let `default` = AppSettings()
 
@@ -86,6 +122,15 @@ public struct AppSettings: Codable, Equatable {
         soundTheme = (try? container.decode(SoundTheme.self, forKey: .soundTheme)) ?? defaults.soundTheme
         previewVisible = (try? container.decode(Bool.self, forKey: .previewVisible)) ?? defaults.previewVisible
         cameraEnabledOnLaunch = (try? container.decode(Bool.self, forKey: .cameraEnabledOnLaunch)) ?? defaults.cameraEnabledOnLaunch
+        cameraStartup = (try? container.decode(CameraStartup.self, forKey: .cameraStartup)) ?? defaults.cameraStartup
+        loginPromptHandled = (try? container.decode(Bool.self, forKey: .loginPromptHandled)) ?? defaults.loginPromptHandled
+        backgroundAtLogin = (try? container.decode(Bool.self, forKey: .backgroundAtLogin)) ?? defaults.backgroundAtLogin
+        keepRunningOnClose = (try? container.decode(Bool.self, forKey: .keepRunningOnClose)) ?? defaults.keepRunningOnClose
+        pauseOnLock = (try? container.decode(Bool.self, forKey: .pauseOnLock)) ?? defaults.pauseOnLock
+        resumeOnUnlock = (try? container.decode(Bool.self, forKey: .resumeOnUnlock)) ?? defaults.resumeOnUnlock
+        saveHistory = (try? container.decode(Bool.self, forKey: .saveHistory)) ?? defaults.saveHistory
+        historyRetention = (try? container.decode(HistoryRetention.self, forKey: .historyRetention)) ?? defaults.historyRetention
+        offlineMode = (try? container.decode(Bool.self, forKey: .offlineMode)) ?? defaults.offlineMode
         language = (try? container.decode(AppLanguage.self, forKey: .language)) ?? defaults.language
     }
 }

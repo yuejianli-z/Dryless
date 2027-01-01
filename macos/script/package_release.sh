@@ -4,16 +4,17 @@ set -euo pipefail
 APP_NAME="DrylessMac"
 DISPLAY_NAME="Dryless"
 BUNDLE_ID="com.yuejianli.dryless.mac"
-VERSION="${1:-0.3.0}"
+VERSION="${1:-0.3.1}"
 BUILD_VERSION="$VERSION"
 MIN_SYSTEM_VERSION="14.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELEASE_DIR="$ROOT_DIR/release"
 if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
-  DISPLAY_NAME="Dryless Preview"
-  BUNDLE_ID="$BUNDLE_ID.preview"
-  BUILD_VERSION="300.9"
+  DISPLAY_NAME="Dryless Preview 031D"
+  BUNDLE_ID="$BUNDLE_ID.preview.031d"
+  BUILD_VERSION="301.4"
+  : "${DRYLESS_MEDIAPIPE_WHEEL:?Provide a verified local MediaPipe wheel for the offline preview}"
   if [[ -z "${DRYLESS_OUTPUT_DIR:-}" ]]; then
     mkdir -p "$ROOT_DIR/dist"
     RELEASE_DIR="$(mktemp -d "$ROOT_DIR/dist/preview.XXXXXX")"
@@ -36,7 +37,11 @@ if [[ -e "$OUTPUT_APP" ]]; then
   exit 1
 fi
 BUILD_ROOT="${DRYLESS_BUILD_DIR:-$WORK_DIR/build}"
-swift build --scratch-path "$BUILD_ROOT" -c release --product "$APP_NAME"
+if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
+    swift build --scratch-path "$BUILD_ROOT" -c release --product "$APP_NAME" -Xswiftc -DDRYLESS_CAMERA_FREE
+else
+    swift build --scratch-path "$BUILD_ROOT" -c release --product "$APP_NAME"
+fi
 BUILD_DIR="$(swift build --scratch-path "$BUILD_ROOT" -c release --show-bin-path)"
 BUILD_BINARY="$BUILD_DIR/$APP_NAME"
 RESOURCE_BUNDLE="$BUILD_DIR/DrylessMac_DrylessMac.bundle"
@@ -97,6 +102,8 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
   <string>$BUILD_VERSION</string>
   <key>LSMinimumSystemVersion</key>
   <string>$MIN_SYSTEM_VERSION</string>
+  <key>LSMultipleInstancesProhibited</key>
+  <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
   <key>NSCameraUsageDescription</key>
@@ -104,6 +111,16 @@ cat >"$APP_CONTENTS/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+if [[ "${DRYLESS_PREVIEW:-0}" == 1 ]]; then
+  plutil -remove NSCameraUsageDescription "$APP_CONTENTS/Info.plist"
+  nm -u "$APP_MACOS/$APP_NAME" > "$WORK_DIR/imports"
+  strings -a "$APP_MACOS/$APP_NAME" > "$WORK_DIR/strings"
+  if grep -E 'AVCapture(Device|Session|VideoDataOutput)|requestAccessForMediaType:|requestAccessForMediaType$' "$WORK_DIR/imports" "$WORK_DIR/strings"; then
+    echo "Refusing to package camera access in the offline preview." >&2
+    exit 1
+  fi
+fi
 
 if find "$APP_BUNDLE" -iname '*demo*' -print -quit | grep -q .; then
   echo "Refusing to package demo assets in the release bundle." >&2

@@ -5,7 +5,6 @@ struct RateRingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var rate: Double?
-    var alertLevel: AlertLevel?
     var size: CGFloat = 128
     var visible = true
 
@@ -23,10 +22,23 @@ struct RateRingView: View {
                 .rotationEffect(.degrees(-90))
                 .animation(visible && scenePhase == .active && !reduceMotion && rate != nil ? .easeOut(duration: 0.2) : nil, value: progress)
 
+            // A valid zero has no arc. Keep its start cap visible, unlike missing data.
+            if rate == 0 {
+                Circle().fill(color)
+                    .frame(width: lineWidth, height: lineWidth)
+                    .offset(y: -size / 2)
+            }
+
             VStack(spacing: 2) {
-                Text(Formatters.optionalRate(rate))
-                    .monospacedDigit()
-                    .font(.system(size: size * 0.22, weight: .bold, design: .rounded))
+                // Anchor the decimal across 9.9 → 10.0 without a visible leading zero.
+                Text("00.0")
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .overlay(alignment: rate == nil ? .center : .trailing) {
+                        Text(Formatters.optionalRate(rate))
+                            .fixedSize()
+                    }
+                    .font(.system(size: size * 0.22, weight: .bold, design: .rounded).monospacedDigit())
                 Text("/min")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -37,12 +49,11 @@ struct RateRingView: View {
     }
 
     private var lineWidth: CGFloat {
-        max(8, size * 0.09)
+        max(5, size * 0.058)
     }
 
     private var color: Color {
         guard let rate else { return .secondary }
-        if alertLevel != nil { return BrandPalette.warning }
         return BrandPalette.rate(rate)
     }
 }
@@ -170,7 +181,7 @@ struct HistoryTrendChart: View, Equatable {
             }
             Spacer()
             Text(period.averageRate.map { "\(Formatters.rate($0)) /min" } ?? "-")
-            Text(language == .zh ? "\(Formatters.rate(period.durationMinutes)) 分钟" : "\(Formatters.rate(period.durationMinutes)) min")
+            Text(language == .zh ? "\(Formatters.oneDecimal(period.durationMinutes)) 分钟" : "\(Formatters.oneDecimal(period.durationMinutes)) min")
             if let blinks = period.totalBlinks {
                 Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
             } else {
@@ -192,7 +203,7 @@ struct HistoryTrendChart: View, Equatable {
     private func detailPeriodLabel(_ period: HistoryPeriod) -> String {
         if Calendar.current.isDate(period.start, inSameDayAs: period.end.addingTimeInterval(-1)) {
             if Calendar.current.component(.hour, from: period.start) != 0 || period.end.timeIntervalSince(period.start) <= 3_600 {
-                let label = period.start.formatted(.dateTime.month().day().hour(.twoDigits(amPM: .omitted)).locale(L10n.locale(language)))
+                let label = period.start.formatted(Formatters.chartClock(L10n.locale(language)).month().day())
                 guard periods.count == 25 else { return label }
                 let offset = Calendar.current.timeZone.secondsFromGMT(for: period.start) / 60
                 let sign = offset < 0 ? "-" : "+"
@@ -211,9 +222,33 @@ struct HistoryTrendChart: View, Equatable {
         let last = periods.last?.end ?? period.end
         if period.end.timeIntervalSince(period.start) <= 3600 &&
             Calendar.current.isDate(first, inSameDayAs: last.addingTimeInterval(-1)) {
-            return period.start.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).locale(L10n.locale(language)))
+            return period.start.formatted(Formatters.chartClock(L10n.locale(language)))
         }
         return period.start.formatted(.dateTime.month(.abbreviated).day().locale(L10n.locale(language)))
+    }
+}
+
+struct RateLegend: View {
+    var language: AppLanguage
+
+    var body: some View {
+        let maximum = RateScale.stops.last!
+        let stops = RateScale.stops.map { rate in
+            Gradient.Stop(color: BrandPalette.rate(rate), location: rate / maximum)
+        }
+        HStack(spacing: 5) {
+            Text("0")
+            Capsule()
+                .fill(LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing))
+                .frame(maxWidth: 88, maxHeight: 4)
+            Text(language == .zh ? "\(Int(maximum))+ 次/分" : "\(Int(maximum))+ /min")
+            Spacer(minLength: 3)
+            RoundedRectangle(cornerRadius: 2).strokeBorder(.secondary, lineWidth: 1).frame(width: 10, height: 10)
+            Text(language == .zh ? "缺失" : "Missing")
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -236,12 +271,6 @@ struct MinuteStripChart: View, Equatable {
         return Array(repeating: nil, count: slotCount - visible.count) + visible.map(Optional.some)
     }
 
-    private func rate(for record: MinuteBlinkRecord?) -> Double? {
-        guard let record, let blinks = record.blinks else { return nil }
-        let validSeconds = max(LiveBlinkWindow.minimumValidSeconds, record.validSeconds ?? 60)
-        return Double(blinks) * 60 / validSeconds
-    }
-
     var body: some View {
         if records.isEmpty {
             EmptyChartState(
@@ -249,42 +278,39 @@ struct MinuteStripChart: View, Equatable {
                 text: emptyText ?? (language == .zh ? "完成首个有效分钟后显示" : "Appears after the first valid minute")
             )
         } else {
+            // Capture the value outside GeometryReader so reused rows update with the detail.
+            let activeIndex = selectedIndex
             let slots = plottedRecords
-            let rates = slots.map { rate(for: $0) }
+            let rates = slots.map(MinuteStrip.rate)
             let ceiling = max(30, rates.compactMap { $0 }.max() ?? 30)
-            VStack(spacing: 8) {
+            VStack(spacing: 5) {
                 GeometryReader { proxy in
-                    let slotWidth = proxy.size.width / CGFloat(slotCount)
-                    let gap = min(3, slotWidth * 0.3)
-                    let barWidth = max(0, slotWidth - gap + gap / CGFloat(slotCount))
-                    HStack(alignment: .bottom, spacing: gap) {
-                        ForEach(slots.indices, id: \.self) { index in
-                            RoundedRectangle(cornerRadius: min(2, barWidth / 2))
-                                .fill(rates[index].map(BrandPalette.rate) ?? Color.secondary.opacity(0.16))
-                                .frame(
-                                    width: barWidth,
-                                    height: barHeight(rate: rates[index], ceiling: ceiling, available: proxy.size.height)
-                                )
-                                .overlay(alignment: .bottom) {
-                                    if selectedIndex == index {
-                                        Rectangle()
-                                            .fill(Color.primary.opacity(0.8))
-                                            .frame(height: 2)
-                                    }
+                    let columns = MinuteStrip.columns(slots: slotCount, width: proxy.size.width)
+                    let rows = slotCount / columns
+                    let width = max(1, proxy.size.width / CGFloat(columns))
+                    let height = max(1, (proxy.size.height - CGFloat(rows - 1) * 3) / CGFloat(rows))
+                    VStack(spacing: 3) {
+                        ForEach(0..<rows, id: \.self) { row in
+                            let start = row * columns
+                            HStack(alignment: .bottom, spacing: 0) {
+                                ForEach(start..<(start + columns), id: \.self) { index in
+                                    minuteColumn(selected: index == activeIndex, rate: rates[index],
+                                                 width: width, height: height, ceiling: ceiling)
                                 }
+                            }
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0).onEnded { value in
-                            let fraction = min(0.999, max(0, value.location.x / max(1, proxy.size.width)))
-                            selection = min(slotCount - 1, Int(fraction * CGFloat(slotCount)))
+                            let row = min(rows - 1, max(0, Int(value.location.y / (height + 3))))
+                            let column = min(columns - 1, max(0, Int(value.location.x / width)))
+                            selection = row * columns + column
                         }
                     )
                 }
 
-                selectedDetail(record: slots[selectedIndex], rate: rates[selectedIndex])
+                selectedDetail(record: slots[activeIndex], rate: rates[activeIndex])
             }
             .focusable()
             .onMoveCommand { direction in
@@ -304,10 +330,10 @@ struct MinuteStripChart: View, Equatable {
         Group {
             if let record {
                 HStack(spacing: 10) {
-                    Text(record.bucketStart.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).locale(L10n.locale(language))))
+                    Text(record.bucketStart.formatted(Formatters.chartClock(L10n.locale(language)).minute(.twoDigits)))
                     Spacer()
                     Text(rate.map { "\(Formatters.rate($0)) /min" } ?? (language == .zh ? "缺失" : "Missing"))
-                    if let blinks = record.blinks {
+                    if rate != nil, let blinks = record.blinks {
                         Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
                     }
                     if showsValidityDetail, let validSeconds = record.validSeconds {
@@ -328,11 +354,64 @@ struct MinuteStripChart: View, Equatable {
         .foregroundStyle(.secondary)
     }
 
-    private func barHeight(rate: Double?, ceiling: Double, available: CGFloat) -> CGFloat {
-        guard let rate else { return 4 }
-        return max(5, CGFloat(max(0, rate) / ceiling) * available)
+    private func minuteColumn(selected: Bool, rate: Double?, width: CGFloat, height: CGFloat,
+                              ceiling: Double) -> some View {
+        // Reserve a baseline for every number. The hit area spans the column,
+        // while the frequency mark stays small even on a tall Stats card.
+        let compact = height < 34
+        let labelHeight: CGFloat = compact ? 12 : 16
+        let space: CGFloat = compact ? 1 : 5
+        let plotHeight = min(38, max(4, height - labelHeight - space - 2))
+        let marker = min(14, max(4, width * 0.52))
+        let bar = max(4, plotHeight * CGFloat((rate ?? 0) / ceiling))
+        let color = Color.primary.opacity(selected ? 0.40 : 0.21)
+        return VStack(spacing: space) {
+            ZStack(alignment: .bottom) {
+                if let rate {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(color)
+                        .frame(width: marker, height: bar)
+                        .overlay(alignment: .top) {
+                            Capsule().fill(BrandPalette.rate(rate))
+                                .frame(width: marker, height: 4)
+                        }
+                } else {
+                    Capsule().strokeBorder(.secondary, lineWidth: 1)
+                        .frame(width: marker, height: 5)
+                }
+            }
+            .frame(height: plotHeight, alignment: .bottom)
+            Group {
+                if let rate {
+                    ViewThatFits(in: .horizontal) {
+                        Text(MinuteStrip.label(rate: rate, columnWidth: width)).fixedSize()
+                        Text(MinuteStrip.integerLabel(rate)).minimumScaleFactor(0.45)
+                    }
+                    .font(.system(size: width < 18 ? 9 : (width < 24 ? 10 : 12),
+                                  weight: selected ? .bold : .medium).monospacedDigit())
+                    .fontWidth(width < 24 ? .condensed : .standard)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .padding(.horizontal, width < 18 && rate >= 99.5 ? 0.75 : 1.5)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: width, height: labelHeight)
+        }
+        .frame(width: width, height: min(height, plotHeight + labelHeight + space + 6))
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(.primary.opacity(0.085))
+                    .padding(.horizontal, 0.5)
+            }
+        }
+        .frame(width: width, height: height, alignment: .bottom)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(rate.map { Formatters.rate($0) + " /min" } ?? (language == .zh ? "缺失" : "Missing"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
-
 }
 
 struct EmptyChartState: View {

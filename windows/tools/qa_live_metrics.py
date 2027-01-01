@@ -179,7 +179,10 @@ try:
     w._on_stats(dict(base, minute_history=[10, 8, 2, 0], minute_valid_seconds=[30, 60, 29.9, 30]))
     check('weighted mean includes a real zero but ignores short observations',
           screen._frequency_value.text() == '9.0' and screen.trend._data == [20, 8, None, 0])
-    for blinks, expected_mean in ((1, '<0.1'), (0, '0.0')):
+    w._on_stats(dict(base, minute_history=[1, 2, 3], minute_valid_seconds=[30-1e-8, 30+1e-8, 29.999]))
+    check('raw minute exposure includes both rounding boundaries',
+          screen.trend._data == [2, 4, None] and screen._frequency_value.text() == '3.0')
+    for blinks, expected_mean in ((1, '<0.1'), (2, '<0.1'), (3, '0.1'), (0, '0.0')):
         w._on_stats(dict(base, minute_history=[blinks] + [0]*29, minute_valid_seconds=[60]*30))
         check(f'30 min {blinks} blinks mean', screen._frequency_value.text() == expected_mean)
     rest = dict(base, eye_state='resting', display_eye_state='resting', resting=True,

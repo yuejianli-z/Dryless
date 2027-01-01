@@ -35,6 +35,14 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/qa_live_metrics.py
+      - name: Check minute labels and selection in both themes
+        run: python tools/qa_minute_strip.py
+      - name: Check the rolling rate during rest and tracking loss
+        run: python tools/qa_rate_ring.py
+      - name: Check simulated camera interruptions and recovery
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python tools/qa_camera_windows.py
       - name: Check optional eye diagnostics without hardware
         env:
           QT_QPA_PLATFORM: offscreen

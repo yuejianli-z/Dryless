@@ -15,7 +15,7 @@ import time
 from uuid import uuid4
 
 import config
-from live_metrics import MIN_VALID_SECONDS
+from live_metrics import MIN_VALID_SECONDS, normalized_exposure
 from stats_data import normalize_history
 
 _LOCK = threading.RLock()
@@ -215,6 +215,7 @@ def _write(blinks, minute, bucket_start, valid_seconds, session_id, boundary):
         raise ValueError("Invalid tracking time")
     if not isinstance(bucket_start, datetime):
         raise ValueError("Expected local bucket start")
+    valid_seconds = normalized_exposure(valid_seconds)
     cutoff = _cutoff(config.HISTORY_RETENTION_DAYS)
     if cutoff and bucket_start.date().isoformat() < cutoff:
         return False

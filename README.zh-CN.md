@@ -10,7 +10,7 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 
 ## 下载与安装
 
-在 [GitHub Releases](https://github.com/yuejianli-z/Dryless/releases) 的 **Assets** 下按文件名后缀选一个包即可。两端都无需另外安装 Python。本页介绍 0.3.0 源码对应的功能，旧版本提供的文件和功能可能不同。
+打开[最新正式版](https://github.com/yuejianli-z/Dryless/releases/latest)，Windows 用户推荐下载 **MSI**，搭载 Apple 芯片的 Mac 用户下载 **DMG**。两端都无需另装 Python。页面底部的源码压缩包供开发者使用。
 
 | 系统 | 文件名后缀 | 使用方式 |
 | --- | --- | --- |
@@ -18,9 +18,9 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 | Windows 10 或 11，x64 | `Windows-x64.exe` | 免安装，直接运行。 |
 | macOS 14 及以上，Apple 芯片 | `macOS-arm64.dmg` | 先退出 Dryless，打开磁盘映像，把应用拖入「应用程序」。 |
 
-**安装前请注意**　0.3.0 的 Windows 文件未签名。Mac 应用仅有临时签名，未经 Apple 公证，实测被 Gatekeeper 拦截。如果需要通过系统默认安全检查，请等待完成签名和公证的版本。
+**安装前请注意**　Windows 安装包和免安装版均未签名。Mac 应用仅有临时签名，未经 Apple 公证，首次打开时可能被 Gatekeeper 拦截。如果需要通过系统默认安全检查，请等待完成签名和公证的版本。
 
-使用 0.2.0 的用户需在 0.3.0 发布后手动升级一次。在**设置 → 软件更新**中，可以关闭自动检查、手动检查或跳过某个版本。只有发布页提供适用于当前平台的安装包时，Dryless 才会提示更新。下载和安装由你决定。
+可以在**设置**中手动检查更新或开启自动检查。只有正式版提供适用于当前平台的安装包时，Dryless 才会提示更新。下载和安装由你决定。
 
 ## 开始使用
 
@@ -40,7 +40,16 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 | 暂停提醒 | 暂停声音和屏幕提醒，照常记录眨眼。 |
 | 关闭摄像头 | 释放摄像头，结束本次监测。 |
 
-通过 Windows 系统托盘或 macOS 菜单栏，可以重新打开窗口、控制摄像头和提醒，或退出 Dryless。下次启动时，应用会记住你选择的摄像头开关状态。两个平台都支持简体中文和英文。
+### 启动与隐私
+
+- **登录时启动**默认关闭。你可以在设置中选择登录时是否在后台启动，以及关闭窗口后是否继续运行。从 Windows 系统托盘或 macOS 菜单栏可以重新打开窗口。
+- 启动时，摄像头可以保持关闭、自动开启或记住上次的选择。你还可以设置锁屏时是否释放摄像头，以及返回后是否恢复监测。
+- **离线模式**会停用更新检查和外部链接。眨眼监测和本机历史查询照常可用。
+- 关闭历史保存后，不再写入新记录。已有记录可以永久保留，或保留最近 90 天、30 天。缩短保留期或清空历史前，如需备份，请先导出 CSV。
+
+### 怎么看眨眼节律
+
+每格代表一个完整分钟，点一下就能查看频率。空框表示没有记录或有效追踪不足 30 秒。**0** 表示有效时间足够，但没有记录到眨眼。窗口均值按合格分钟的眨眼总数除以有效总时长计算。切换时间范围时，同一频率的颜色保持一致。超过每分钟 20 次后，颜色保持不变，数字仍显示实际频率。
 
 ### Windows 操作提示
 
@@ -52,7 +61,7 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 
 ## 界面预览
 
-两端按监测、统计、设置的顺序展示，数据为示例。监测页预览使用[已获授权的公开人像](#文档图片授权)，不含私人摄像头画面。
+两端按监测、统计、设置的顺序展示，数据为示例。Windows 监测页预览使用[已获授权的公开人像](#文档图片授权)，不含私人摄像头画面。
 
 ### Windows
 
@@ -96,7 +105,7 @@ Dryless 使用电脑摄像头记录眨眼节律。专注工作时，如果你有
 
 ## 文档图片授权
 
-README 两端按监测、统计、设置的顺序展示，数据为示例。监测页预览使用 **“Woman looking at the camera”**，作者 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)，授权为 [Unsplash License](https://unsplash.com/license)。原图和使用边界记录在 [docs/readme-assets/README.md](docs/readme-assets/README.md)。
+Windows 监测页预览使用 **“Woman looking at the camera”**，作者 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo)，授权为 [Unsplash License](https://unsplash.com/license)。原图和使用边界记录在 [docs/readme-assets/README.md](docs/readme-assets/README.md)。
 
 ## 许可证与声明
 

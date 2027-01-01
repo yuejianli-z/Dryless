@@ -23,6 +23,13 @@ public struct LiveBlinkWindow {
     public static let minimumValidSeconds: TimeInterval = 30
     public static let maximumSampleGap = OpenEyeClock.maxGap
 
+    // Apply only to accumulated exposure. Never move sample, blink, or minute boundaries.
+    static func normalizedExposure(_ seconds: TimeInterval) -> TimeInterval {
+        let lower = minimumValidSeconds - 1e-8
+        let upper = minimumValidSeconds + 1e-8
+        return (lower...upper).contains(seconds) ? minimumValidSeconds : seconds
+    }
+
     private struct Span {
         var begin: TimeInterval
         var end: TimeInterval
@@ -96,7 +103,7 @@ public struct LiveBlinkWindow {
         var completed: [MinuteBlinkRecord] = []
         while nextMinute < currentMinute {
             let bucket = buckets.removeValue(forKey: nextMinute) ?? Bucket()
-            let validSeconds = min(60, bucket.validSeconds)
+            let validSeconds = Self.normalizedExposure(min(Self.windowSeconds, bucket.validSeconds))
             let isValid = validSeconds >= Self.minimumValidSeconds
             completed.append(
                 MinuteBlinkRecord(
@@ -118,12 +125,10 @@ public struct LiveBlinkWindow {
         let cutoff = uptime - Self.windowSeconds
         events.removeAll { $0 <= cutoff }
         spans.removeAll { $0.end <= cutoff }
-        let exposure = min(
-            Self.windowSeconds,
-            spans.reduce(0) { total, span in
-                total + span.end - max(span.begin, cutoff)
-            }
-        )
+        let measured = spans.reduce(0.0) { total, span in
+            total + (span.end - max(span.begin, cutoff))
+        }
+        let exposure = Self.normalizedExposure(min(Self.windowSeconds, measured))
         let rate = exposure >= Self.minimumValidSeconds
             ? Double(events.count) * 60 / exposure
             : nil
@@ -162,5 +167,23 @@ public struct LiveBlinkWindow {
             buckets[index, default: Bucket()].validSeconds += segmentEnd - cursor
             cursor = segmentEnd
         }
+    }
+}
+
+/// Only usable video buffers refresh this clock. Startup has a separate
+/// timeout until the first frame, independent of face detection or sampling.
+public struct CameraFrameClock {
+    private var lastFrame: TimeInterval?
+
+    public init() {}
+
+    public mutating func receivedFrame(at uptime: TimeInterval) {
+        guard uptime.isFinite, uptime > (lastFrame ?? -.infinity) else { return }
+        lastFrame = uptime
+    }
+
+    public func isStalled(at uptime: TimeInterval) -> Bool {
+        guard let lastFrame else { return false }
+        return uptime >= lastFrame + 3
     }
 }
