@@ -173,17 +173,41 @@ public struct LiveBlinkWindow {
 /// Only usable video buffers refresh this clock. Startup has a separate
 /// timeout until the first frame, independent of face detection or sampling.
 public struct CameraFrameClock {
+    public enum Arrival: Equatable {
+        case accepted, ignored, startupTimeout, disconnected
+    }
+
     private var lastFrame: TimeInterval?
+    private let startDeadline: TimeInterval?
+    private var processing = false
+    private var waitingSince: TimeInterval?
 
-    public init() {}
+    public init(startDeadline: TimeInterval? = nil) {
+        self.startDeadline = startDeadline
+    }
 
-    public mutating func receivedFrame(at uptime: TimeInterval) {
-        guard uptime.isFinite, uptime > (lastFrame ?? -.infinity) else { return }
+    // A delayed watchdog must not let a late buffer overwrite the last good timestamp.
+    @discardableResult
+    public mutating func receivedFrame(at uptime: TimeInterval, processingOnCaptureQueue: Bool = false) -> Arrival {
+        guard uptime.isFinite, uptime > (lastFrame ?? -.infinity) else { return .ignored }
+        if lastFrame == nil, let startDeadline, uptime >= startDeadline { return .startupTimeout }
+        guard !isStalled(at: uptime) else { return .disconnected }
         lastFrame = uptime
+        waitingSince = uptime
+        processing = processingOnCaptureQueue
+        return .accepted
+    }
+
+    // Inference and capture share one serial queue. A slow consumer cannot
+    // receive another buffer until it returns, even with a healthy camera.
+    public mutating func finishedProcessing(at uptime: TimeInterval) {
+        guard processing, let lastFrame else { return }
+        processing = false
+        if uptime.isFinite, uptime - lastFrame > OpenEyeClock.maxGap { waitingSince = uptime }
     }
 
     public func isStalled(at uptime: TimeInterval) -> Bool {
-        guard let lastFrame else { return false }
-        return uptime >= lastFrame + 3
+        guard !processing, let waitingSince else { return false }
+        return uptime >= waitingSince + 3
     }
 }

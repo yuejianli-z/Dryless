@@ -5,6 +5,7 @@ struct RateRingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var rate: Double?
+    var language: AppLanguage
     var size: CGFloat = 128
     var visible = true
 
@@ -39,7 +40,7 @@ struct RateRingView: View {
                             .fixedSize()
                     }
                     .font(.system(size: size * 0.22, weight: .bold, design: .rounded).monospacedDigit())
-                Text("/min")
+                Text(language == .zh ? "次/分" : "/min")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -180,7 +181,7 @@ struct HistoryTrendChart: View, Equatable {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Text(period.averageRate.map { "\(Formatters.rate($0)) /min" } ?? "-")
+            Text(period.averageRate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") } ?? "-")
             Text(language == .zh ? "\(Formatters.oneDecimal(period.durationMinutes)) 分钟" : "\(Formatters.oneDecimal(period.durationMinutes)) min")
             if let blinks = period.totalBlinks {
                 Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
@@ -332,7 +333,7 @@ struct MinuteStripChart: View, Equatable {
                 HStack(spacing: 10) {
                     Text(record.bucketStart.formatted(Formatters.chartClock(L10n.locale(language)).minute(.twoDigits)))
                     Spacer()
-                    Text(rate.map { "\(Formatters.rate($0)) /min" } ?? (language == .zh ? "缺失" : "Missing"))
+                    Text(rate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") } ?? (language == .zh ? "缺失" : "Missing"))
                     if rate != nil, let blinks = record.blinks {
                         Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
                     }
@@ -409,7 +410,7 @@ struct MinuteStripChart: View, Equatable {
         }
         .frame(width: width, height: height, alignment: .bottom)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(rate.map { Formatters.rate($0) + " /min" } ?? (language == .zh ? "缺失" : "Missing"))
+        .accessibilityLabel(rate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") } ?? (language == .zh ? "缺失" : "Missing"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

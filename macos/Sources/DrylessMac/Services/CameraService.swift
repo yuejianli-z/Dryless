@@ -135,6 +135,8 @@ final class CameraService: NSObject, ObservableObject {
     private let stateLock = NSLock()
 
     private var session: AVCaptureSession?
+    // Owned by sessionQueue. A delayed teardown must never release a newer stream.
+    private var sessionGeneration: Int?
     private var failureObservers: [NSObjectProtocol] = []
     private var lockedDevice: AVCaptureDevice?
     private var generation = 0
@@ -265,9 +267,11 @@ final class CameraService: NSObject, ObservableObject {
 
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if let owner = self.sessionGeneration, owner > token { return }
             self.clearFailureObservers()
             let oldSession = self.session
             self.session = nil
+            self.sessionGeneration = nil
             if oldSession?.isRunning == true {
                 oldSession?.stopRunning()
             }
@@ -284,6 +288,7 @@ final class CameraService: NSObject, ObservableObject {
             resolutionPublishedForGeneration = nil
             self.settings = settings
             frameCounter = 0
+            startingGeneration = nil
             frameClock = CameraFrameClock()
             return generation
         }
@@ -294,7 +299,8 @@ final class CameraService: NSObject, ObservableObject {
         scheduleStartTimeout(for: token)
         sessionQueue.async { [weak self] in
             guard let self, self.isCurrent(token) else { return }
-            if replacingSession {
+            if replacingSession || self.session != nil {
+                self.sessionGeneration = nil
                 self.clearFailureObservers()
                 let oldSession = self.session
                 self.session = nil
@@ -347,6 +353,7 @@ final class CameraService: NSObject, ObservableObject {
                 return
             }
             session = captureSession
+            sessionGeneration = token
             observeFailures(captureSession, device: device, token: token)
             captureSession.startRunning()
             if !captureSession.isRunning {
@@ -358,6 +365,7 @@ final class CameraService: NSObject, ObservableObject {
                 clearFailureObservers()
                 captureSession.stopRunning()
                 session = nil
+                sessionGeneration = nil
                 releaseDeviceConfigurationLock()
                 return
             }
@@ -396,7 +404,9 @@ final class CameraService: NSObject, ObservableObject {
 
     private func scheduleStartTimeout(for token: Int) {
         stateLock.withLock {
-            if generation == token { startingGeneration = token }
+            guard generation == token else { return }
+            startingGeneration = token
+            frameClock = CameraFrameClock(startDeadline: ProcessInfo.processInfo.systemUptime + Self.startTimeout)
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.startTimeout) { [weak self] in
             guard let self else { return }
@@ -509,14 +519,35 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
 
         let localSettings = settingsSnapshot()
-        let count = stateLock.withLock { () -> Int in
-            guard generation == token, acceptingFramesForGeneration == token else { return 0 }
-            // Skipped inference is still a frame. Dropped or empty buffers never get here.
-            frameClock.receivedFrame(at: frameUptime)
-            frameCounter += 1
-            return frameCounter
+        let (arrival, count) = stateLock.withLock { () -> (CameraFrameClock.Arrival, Int) in
+            guard generation == token, acceptingFramesForGeneration == token,
+                  activeOutput === output else { return (.ignored, 0) }
+            // Time only usable video buffers, even when inference skips a frame.
+            let result = frameClock.receivedFrame(at: frameUptime, processingOnCaptureQueue: true)
+            if result == .accepted {
+                startingGeneration = nil
+                frameCounter += 1
+            }
+            return (result, frameCounter)
         }
-        guard count != 0 else { return }
+        // stop() takes stateLock again. A replacement stream must survive this callback.
+        switch arrival {
+        case .ignored: return
+        case .startupTimeout:
+            stop(finalState: .failed(.startTimedOut), onlyStarting: token)
+            return
+        case .disconnected:
+            stop(finalState: .failed(.disconnected), matching: token, stalledAt: frameUptime)
+            return
+        case .accepted: break
+        }
+        defer {
+            stateLock.withLock {
+                if acceptingFramesForGeneration == token {
+                    frameClock.finishedProcessing(at: ProcessInfo.processInfo.systemUptime)
+                }
+            }
+        }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         if count == 1 || count % 60 == 0 {

@@ -132,7 +132,7 @@ struct StatsView: View {
             StatusTile(
                 title: copy(zh: "加权平均", en: "Weighted average"),
                 value: Formatters.optionalRate(summary.averageRate),
-                unit: "/min",
+                unit: copy(zh: "次/分", en: "/min"),
                 systemImage: "speedometer",
                 tint: BrandPalette.sage
             )

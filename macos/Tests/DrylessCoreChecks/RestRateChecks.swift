@@ -48,6 +48,34 @@ func checkRestRateAndFrameTimeout() throws {
     clock.receivedFrame(at: 10)
     try expect(!clock.isStalled(at: 13) && clock.isStalled(at: 15.9),
                "A fresh frame restarts the full timeout and a stale timestamp cannot undo it")
+    for late in [13.0, 13.05] {
+        var stream = CameraFrameClock()
+        stream.receivedFrame(at: 10)
+        let arrival = stream.receivedFrame(at: late)
+        try expect(arrival == .disconnected && stream.isStalled(at: 13.06),
+                   "A late buffer cannot erase the timeout before a delayed watchdog check")
+    }
+    var fresh = CameraFrameClock(startDeadline: 18)
+    let first = fresh.receivedFrame(at: 17.999)
+    let early = fresh.receivedFrame(at: 20.998)
+    let stale = fresh.receivedFrame(at: 19)
+    try expect(first == .accepted && early == .accepted && stale == .ignored &&
+               !fresh.isStalled(at: 21), "Just-in-time buffers refresh only the current clock")
+    var pending = CameraFrameClock(startDeadline: 18)
+    let timedOut = pending.receivedFrame(at: 18)
+    try expect(timedOut == .startupTimeout && !pending.isStalled(at: 24),
+               "The first buffer has its own deadline, independent of frame loss")
+    var slow = CameraFrameClock()
+    slow.receivedFrame(at: 10, processingOnCaptureQueue: true)
+    try expect(!slow.isStalled(at: 13.05), "Slow analysis is not a disconnected camera")
+    slow.finishedProcessing(at: 14)
+    try expect(!slow.isStalled(at: 16.999) && slow.isStalled(at: 17),
+               "Once analysis finishes, a blocked camera must still time out")
+    let nextFrame = slow.receivedFrame(at: 14.05, processingOnCaptureQueue: true)
+    slow.finishedProcessing(at: 14.06)
+    try expect(nextFrame == .accepted && slow.isStalled(at: 17.05),
+               "Normal processing time must not extend the deadline")
+    clock = CameraFrameClock()
     for tick in 0...120 {
         let t = 20 + Double(tick) / 10
         clock.receivedFrame(at: t)

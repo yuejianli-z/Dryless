@@ -104,7 +104,7 @@ struct MonitorView: View {
                 metricDivider
                 CompactMetric(
                     title: copy(zh: "当前频率", en: "Current rate"),
-                    value: controller.snapshot.blinkRate.map { "\(Formatters.rate($0))/min" } ?? "-",
+                    value: controller.snapshot.blinkRate.map { Formatters.rate($0) + copy(zh: " 次/分", en: "/min") } ?? "-",
                     systemImage: "speedometer",
                     tint: .primary
                 )
@@ -150,7 +150,8 @@ struct MonitorView: View {
                 Spacer(minLength: 0)
             }
             .font(.caption.monospacedDigit())
-            .help(copy(zh: "合格分钟的眨眼总数 ÷ 总有效时长（分钟）", en: "Total blinks per valid minute of observation"))
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(Text(copy(zh: "合格分钟的眨眼总数 ÷ 总有效时长（分钟）", en: "Total blinks per valid minute of observation")))
             RateLegend(language: controller.language)
             MinuteStripChart(
                 records: Array(controller.snapshot.recentMinutes.suffix(windowSize)),
@@ -169,6 +170,7 @@ struct MonitorView: View {
             HStack(spacing: 18) {
                 RateRingView(
                     rate: controller.snapshot.blinkRate,
+                    language: controller.language,
                     size: 132, visible: windowVisible
                 )
 
