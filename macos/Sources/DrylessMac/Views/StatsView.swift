@@ -31,7 +31,11 @@ struct StatsView: View {
             applyRange(range)
             reload()
         }
-        .onDisappear { reloadTask?.cancel(); eligibleReport = nil }
+        .onDisappear {
+            reloadTask?.cancel()
+            reloadTask = nil
+            eligibleReport = nil
+        }
         .onChange(of: range) { _, newValue in
             applyRange(newValue)
             reload()
@@ -41,6 +45,11 @@ struct StatsView: View {
         .onChange(of: endDate) { _, _ in if range == .custom { reload() } }
         // The rolling history is capped at 60 records. Its count then stops changing.
         .onChange(of: controller.snapshot.recentMinutes.last?.bucketStart) { _, _ in reload() }
+    }
+
+    // Keep the chart visible during a refresh, but never export its previous date range.
+    private var exportRange: ClosedRange<Date>? {
+        report?.exportRange(isReloading: reloadTask != nil)
     }
 
     private var rangeControls: some View {
@@ -67,11 +76,12 @@ struct StatsView: View {
                 Spacer()
 
                 Button {
-                    controller.exportHistory(from: startDate, through: endDate)
+                    guard let bounds = exportRange else { return }
+                    controller.exportHistory(from: bounds.lowerBound, through: bounds.upperBound)
                 } label: {
                     Label(L10n.text("export_csv", controller.language), systemImage: "square.and.arrow.up")
                 }
-                .disabled(controller.exporting || (report?.summary.recordedMinutes ?? 0) + (report?.missingRecords ?? 0) == 0)
+                .disabled(controller.exporting || exportRange == nil)
             }
 
             if range == .custom {
@@ -166,6 +176,7 @@ struct StatsView: View {
                 reload()
             }
             .equatable()
+            .allowsHitTesting(reloadTask == nil)
             .frame(height: 232)
         }
     }
@@ -279,6 +290,8 @@ struct StatsView: View {
         let (start, end, grain) = (startDate, endDate, requestedGrain)
         reloadTask = Task { @MainActor in
             guard !Task.isCancelled else { return }
+            // A cancelled request must not enable export while its successor is running.
+            defer { if !Task.isCancelled { reloadTask = nil } }
             do {
                 let result = try await controller.readHistory { store in
                     let bounds = all ? try store.dateBounds() : nil

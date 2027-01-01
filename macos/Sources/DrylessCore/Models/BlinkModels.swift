@@ -230,6 +230,11 @@ public struct HistoryReport: Equatable {
     public var periods: [HistoryPeriod]
     public var missingRecords: Int
 
+    public func exportRange(isReloading: Bool) -> ClosedRange<Date>? {
+        guard !isReloading, summary.recordedMinutes > 0 || missingRecords > 0 else { return nil }
+        return startDate...endDate
+    }
+
     public init(
         startDate: Date,
         endDate: Date,

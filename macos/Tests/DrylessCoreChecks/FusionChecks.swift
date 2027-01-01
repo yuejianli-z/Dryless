@@ -147,6 +147,16 @@ func checkExportProtection() throws {
     let text = String(decoding: bytes, as: UTF8.self)
     try expect(text.hasPrefix("\u{feff}bucket_start") && text.contains(",0,40.000,'  =12+2") &&
                text.contains(",,2.000,,\"'@x,\r\"\"\""), "Export zero, gaps and safe spreadsheet cells")
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: now)
+    let earlier = calendar.date(byAdding: .day, value: -45, to: today)!
+    let recent = try store.report(from: today, through: today, grain: .automatic)
+    try expect(recent.exportRange(isReloading: true) == nil, "Block stale CSV while All is loading")
+    let empty = try store.report(from: earlier, through: earlier, grain: .automatic)
+    try expect(empty.exportRange(isReloading: false) == nil, "No export without rows")
+    try store.appendMinute(MinuteBlinkRecord(bucketStart: earlier, blinks: nil, validSeconds: 2))
+    let all = try store.report(from: earlier, through: today, grain: .automatic)
+    try expect(all.exportRange(isReloading: false) == (earlier...today), "Use resolved dates including missing rows")
     try Data("invalid".utf8).write(to: folder.appendingPathComponent("blink_data.json"))
     do {
         try store.exportCSV(from: now, through: now, to: csv)
