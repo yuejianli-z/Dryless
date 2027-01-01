@@ -76,19 +76,23 @@ between the main window and the system menu.
   zero remains zero; missing data remains missing.
 - History averages are weighted by recorded duration rather than averaging
   already-averaged display values.
+- Monitor and Stats share one row of live minutes and the selected window.
+  Changing it leaves history filters, grouping and CSV exports unchanged.
+  Clearing history clears both strips and skips the partial minute. Changing
+  retention or pausing saves leaves the live window intact.
 - Use the same calculation for the selected 15, 30 or 60 completed minutes.
   Auto expands after 15 and 30 slots, including gaps. A rolling rate remains
   visible during rest while at least 30 valid seconds remain in the last 60.
   Correct floating point noise within 10 ns of 30 seconds in both calculations.
-- Show a number for measured zero and an empty outline for missing minutes.
+- Show a number for measured zero and a hollow circle for missing minutes.
   Select a minute to see one decimal place or the missing status. Use one
   decimal where it fits in a cell of at least 18 logical units. Fall back to a
   whole number in narrower cells. Keep small positive averages distinct from
   zero with `<0.1`. The ring shows a start dot for zero and no dot for missing data.
 - Use the unrounded rate for colour in the strip, ring, historical bubbles
   and key. Interpolate the sRGB channels linearly between the anchors below.
-  Use the same colours in both themes. Windows fills each cell and macOS
-  colours the top 4 pt of a bar whose height represents the rate. Colour
+  Both themes use the same colours. Each bar grows from a shared baseline.
+  Its tip uses 4 logical units of colour and its rate sits below. Colour
   saturates at 20. The ring spans 0–40 and the text retains the measured rate.
 
 | Blinks/min | 0 | 1 | 3 | 4.5 | 6 | 7.5 | 9 | 11 | 12 | 15 | 20+ |
@@ -168,9 +172,10 @@ Windows 与 macOS 保持相同的产品逻辑，同时各自采用符合系统�
 - 登录启动默认关闭。后台启动和关窗后继续运行可分别选择。启动摄像头支持开启、关闭和记住上次选择。手动关闭摄像头后，解锁或唤醒时不得自动重开。
 - 离线模式阻止更新检查和外部链接。联网并开启自动检查时，正式版每 24 小时至多自动检查一次，窗口隐藏后也适用。预览版不自动检查。
 - 默认永久保留历史，也可选含今天在内的 30 或 90 个自然日。停存时照常监测。缩短保留期和清空历史前需要确认，不删除已导出的 CSV。
+- 监测和统计页共用当前会话的分钟数据和窗口选择。15、30 和 60 分钟均保持单行。历史图的日期、粒度和 CSV 导出范围独立。确认清空历史后，清除两页节律并跳过横跨清空时刻的分钟。停存和修改保留期不清空当前节律。
 - 自动窗口按完整分钟格数切换，第 16 格切到 30 分钟，第 31 格切到 60 分钟，缺失格也占时间。窗口均值按合格分钟的有效时长加权。滚动与固定分钟统计都修正 30 秒边界 10 纳秒以内的浮点误差。
-- 闭眼休息时，最近 60 秒仍有至少 30 秒有效记录就保留频率。实测零值有数字和圆环起点，缺失为空框。点选显示一位小数或“无记录”。格宽至少 18 个逻辑单位且放得下时显示至多一位小数，否则取整。极小的正均值显示为 `<0.1`，避免误读为零。
-- 分钟格、圆环、统计气泡和图例都按未取整的频率使用上表色阶。两个主题使用相同的色值。Windows 填满整格，macOS 用柱高表示频率，仅在顶部 4 pt 着色。20 次/分以上只限制颜色，保留原有数值和 0–40 的圆环刻度。
+- 闭眼休息时，最近 60 秒仍有至少 30 秒有效记录就保留频率。实测零值有数字和圆环起点，缺失为空心圆。点选显示一位小数或“无记录”。格宽至少 18 个逻辑单位且放得下时显示至多一位小数，否则取整。极小的正均值显示为 `<0.1`，避免误读为零。
+- 分钟格、圆环、统计气泡和图例都按未取整的频率使用上表色阶。两个主题使用相同的色值。双端均用底部对齐的灰色短柱表示频率，数字单独排在下方，柱顶色标高 4 个逻辑单位。20 次/分以上只限制颜色，保留原有数值和 0–40 的圆环刻度。
 
 - 隐藏预览、暂停提醒、静音和关闭摄像头是四个独立操作。
 - 优先检测人脸，侧视时眼部读数可靠则显示“侧视监测中”。持续未识别到人脸时才低频检测人形，区分“正在确认在场状态”“在场，未见正脸”和“未检测到人”。仅确认有人在场时，微休息继续计时，这段时间不计入眨眼监测的有效时长。

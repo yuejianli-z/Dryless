@@ -78,20 +78,21 @@ over blink reminders. Tracking continues during the prompt.
 
 ### Read the rhythm chart
 
-Each cell covers one completed minute. Select one to see its rate. A hollow
-cell means fewer than 30 seconds of usable tracking or no record. A **0**
-means Dryless had enough data and counted no blinks. The average divides
-total blinks by tracked time across qualifying minutes. A given rate keeps
-the same colour across time ranges. Values above 20 blinks/min
-keep their actual numbers and share the last colour. On Windows the colour
-fills the cell. On macOS it marks the tip of each bar. Taller bars indicate
-more blinks per minute.
+**Monitor** and **Stats** share one row of bars for the current session.
+Choose 15, 30 or 60 minutes on either page, or let Auto expand the window.
+The date range and grouping of the history chart stay independent.
+
+Each bar represents one completed minute. Its height and coloured tip show
+the blink rate. Rates above 20 blinks/min share the last colour. Select a
+bar to see the time, rate, blink count and tracked seconds.
+
+A hollow circle means less than 30 seconds of usable tracking or no record.
+A **0** means enough tracking time with no blinks recorded. The average
+divides total blinks by tracked time across qualifying minutes.
 
 ### Windows controls
 
-- **Monitor** can show the last 15, 30, or 60 minutes, or choose the window
-  automatically. Each cell represents one minute. Use the left and right
-  arrow keys on the chart to inspect individual minutes.
+- Use the left and right arrow keys to inspect individual minutes.
 - The timer pauses when you close your eyes or tracking briefly drops out.
   A confirmed blink, a longer rest or an extended tracking loss starts a new
   interval. Time spent resting with your eyes closed or out of view is

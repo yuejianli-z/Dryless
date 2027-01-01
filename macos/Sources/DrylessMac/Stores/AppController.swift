@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 final class AppController: ObservableObject {
     @Published var snapshot: SessionSnapshot = .initial
     @Published var isPaused = false
+    @Published var rhythmWindow: SessionWindow = .initialWindow
     @Published var alertCounts: [AlertLevel: Int] = Dictionary(
         uniqueKeysWithValues: AlertLevel.allCases.map { ($0, 0) }
     )

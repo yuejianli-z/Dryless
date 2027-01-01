@@ -22,13 +22,52 @@ func checkMinuteStripLabels() throws {
     try expect(MinuteStrip.weightedRate(for: [zero]) == 0, "A valid zero has a zero mean")
     try expect(MinuteStrip.weightedRate(for: [valid, zero, short, missing, legacy]) == 15.0 * 60 / 138,
                "Sum blinks and exposure only across qualifying minutes including zero")
+    let high = minute(70, 30)
+    let fractional = minute(17, 31)
+    let borderline = minute(20, 30 - 1e-8)
+    let invalid = minute(200, 29.999)
+    try expect(MinuteStrip.ceiling(for: []) == 30 &&
+               MinuteStrip.ceiling(for: [zero, missing, short, invalid, legacy]) == 30,
+               "Use the 30/min minimum even when history is missing")
+    try expect(MinuteStrip.ceiling(for: [fractional, invalid]) == 17.0 * 60 / 31 &&
+               MinuteStrip.ceiling(for: [borderline, invalid]) == 40,
+               "Compute the scale from valid rates before rounding")
+    let recent = [high] + Array(repeating: valid, count: 59)
+    let scale = MinuteStrip.ceiling(for: recent)
+    try expect(scale == 140 && MinuteStrip.ceiling(for: recent + [missing]) == 30,
+               "Include the oldest of the last 60 minutes and expire it even after a missing minute")
+    try expect(MinuteStrip.normalizedHeight(rate: 0, ceiling: 30) == 0 &&
+               MinuteStrip.normalizedHeight(rate: 15, ceiling: 30) == 0.5 &&
+               MinuteStrip.normalizedHeight(rate: 140, ceiling: scale) == 1 &&
+               MinuteStrip.normalizedHeight(rate: 141, ceiling: scale) == 1 &&
+               MinuteStrip.normalizedHeight(rate: -1, ceiling: scale) == 0,
+               "Scale valid rates linearly and clamp out-of-range heights")
+    try expect(MinuteStrip.normalizedHeight(rate: .nan, ceiling: scale) == 0 &&
+               MinuteStrip.normalizedHeight(rate: 4, ceiling: 0) == 0 &&
+               MinuteStrip.normalizedHeight(rate: 4, ceiling: .infinity) == 0 &&
+               MinuteStrip.index(at: .nan, width: 100, slots: 15) == 0 &&
+               MinuteStrip.index(at: 1, width: 0, slots: 15) == 0 &&
+               MinuteStrip.index(at: 1, width: 100, slots: 0) == 0,
+               "Invalid geometry never produces an unusable index or nonfinite height")
     let series = Array(repeating: minute(3, 60), count: 45) + Array(repeating: minute(5, 30), count: 15)
     for (slots, mean) in [(15, 10.0), (30, 8.0 * 60 / 90), (60, 14.0 * 60 / 210)] {
         try expect(MinuteStrip.weightedRate(for: Array(series.suffix(slots))) == mean, "Mean uses chosen visible window")
+        let last = recent.suffix(slots).last
+        try expect(MinuteStrip.normalizedHeight(rate: MinuteStrip.rate(for: last)!, ceiling: scale) == 13.75 / 140,
+                   "The same minute keeps its height when the selected window changes")
         for width in [250.0, 290, 360, 420, 600, 900] {
-            let columns = MinuteStrip.columns(slots: slots, width: width)
-            let column = width / Double(columns)
-            try expect(slots % columns == 0 && slots / columns <= 3 && column >= 12, "Keep every minute visible")
+            let column = width / Double(slots)
+            try expect(MinuteStrip.index(at: -1, width: width, slots: slots) == 0 &&
+                       MinuteStrip.index(at: 0, width: width, slots: slots) == 0 &&
+                       MinuteStrip.index(at: width, width: width, slots: slots) == slots - 1 &&
+                       MinuteStrip.index(at: width + 1, width: width, slots: slots) == slots - 1,
+                       "Clamp both ends of the single-row timeline")
+            for i in 1..<slots {
+                let edge = column * Double(i)
+                try expect(MinuteStrip.index(at: edge.nextDown, width: width, slots: slots) == i - 1 &&
+                           MinuteStrip.index(at: edge, width: width, slots: slots) == i,
+                           "Each fractional boundary belongs to the minute on its right")
+            }
             try expect(MinuteStrip.label(rate: 0, columnWidth: column) == "0", "Show true zero")
             try expect(MinuteStrip.label(rate: nil, columnWidth: column).isEmpty, "Missing stays blank")
             let label = MinuteStrip.label(rate: MinuteStrip.rate(for: valid), columnWidth: column)

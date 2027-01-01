@@ -60,20 +60,6 @@ def _color(value):
     return QColor(*_rate_rgb(value))
 
 
-@lru_cache(maxsize=256)
-def _digit_ink(rgb):
-    channels = (v/255 for v in rgb)
-    luminance = sum(weight * (c/12.92 if c <= .04045 else ((c+.055)/1.055)**2.4)
-                    for c, weight in zip(channels, (.2126, .7152, .0722)))
-    if luminance >= .23:
-        return "#211A16"
-    return "#FFFFFF" if luminance < .17913 else "#000000"
-
-
-def _rate_text(value):
-    return QColor(_digit_ink(_rate_rgb(value)))
-
-
 def _scale(start, end):
     gradient = QLinearGradient(start, 0, end, 0)
     for rate in _RATES:

@@ -198,6 +198,35 @@ class ExportScreenTests(unittest.TestCase):
             self.assertIn("已关闭历史保存", self.page._status.text())
         self.hs.apply_policy_async().result(timeout=3)
 
+    def test_live_window_leaves_history_range_bubbles_and_export_unchanged(self):
+        page = self.page
+        page._range_changed("all")
+        self.until(lambda: page._pending is None)
+        page._grain_changed(page._grain_combo.findData("day"))
+        snapshot, summary = page._snapshot(), page._chart.grab().toImage()
+
+        def export():
+            with patch.object(QFileDialog, "getSaveFileName", return_value=(str(self.target), "")):
+                page._export_button.click()
+                self.until(lambda: not page._export_busy)
+            contents = self.target.read_bytes()
+            self.target.unlink()
+            return contents
+
+        original = export()
+        self.assertEqual(len(original.decode("utf-8-sig").splitlines()), 3)
+        session = page.rhythm.session
+        with patch.object(self.hs, "summary_async", side_effect=AssertionError("unexpected query")):
+            session.update(dict(minute_history=(0,) * 30 + (10,) * 15 + (5,) * 15,
+                                minute_valid_seconds=(60,) * 60))
+            for window, mean in [(15, "5.0"), (30, "7.5"), (60, "3.8"), (None, "3.8")]:
+                page.rhythm.buttons[window].click()
+                self.app.processEvents()
+                self.assertEqual(page.rhythm.mean.text(), mean)
+                self.assertEqual(page._snapshot(), snapshot)
+                self.assertEqual(page._chart.grab().toImage(), summary)
+        self.assertEqual(export(), original)
+
     def test_cancel_failure_and_retry(self):
         page = self.page
         self.target.write_bytes(b"original")

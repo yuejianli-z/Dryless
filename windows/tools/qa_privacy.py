@@ -167,6 +167,10 @@ try:
     check("Force off", not config.CAMERA_ENABLED_ON_START and not config.REMEMBER_CAMERA)
     page.camera[0].click()
     check("Remember current choice", config.REMEMBER_CAMERA and not config.CAMERA_ENABLED_ON_START)
+    session = w.monitor.rhythm.session
+    before_clear = dict(minute_history=(10,), minute_valid_seconds=(30,),
+                        minute_times=("12:00",), last_minute_start=time.monotonic() - 70)
+    session.update(before_clear)
     for age in (95, 36, 2):
         history.append_minute_async(age, age, today-timedelta(days=age), 50).result(timeout=3)
     for days, expected in [(1, [36, 2]), (2, [2])]:
@@ -187,6 +191,9 @@ try:
     page.clear.click()
     choose(False)
     check("Cancel preserves records", remaining() == [2])
+    strips = [w.monitor.trend, w.stats.rhythm.trend]
+    check("Retention, stopping saves and cancelling clear keep live strips",
+          all(chart._data == [20.] for chart in strips))
     page.clear.click()
     choose(True)
     check("Confirmed clear keeps preferences", remaining() == [] and not json.loads(path.read_text())["SAVE_HISTORY"])
@@ -194,6 +201,14 @@ try:
         page.days[2].click()
         choose(True)
         check("Save failure cannot authorize deletion", not write.called and config.HISTORY_RETENTION_DAYS == 0)
+    check("Clearing also clears both session strips", all(not chart._data for chart in strips))
+    session.update(before_clear)
+    check("Queued snapshots cannot restore cleared data", all(not chart._data for chart in strips))
+    cutoff = history.history_cutoff()
+    session.update(dict(minute_history=(10, 7, 4), minute_valid_seconds=(30, 60, 60),
+                        minute_times=("12:00", "12:01", "12:02"), last_minute_start=cutoff + 20))
+    check("Partial minute spanning clear is skipped even with saving off",
+          all(chart._data == [4.] and chart._times == ["12:02"] for chart in strips))
     failed = Future()
     failed.set_exception(OSError("fixture failure"))
     with patch.object(history, "apply_policy_async", return_value=failed):

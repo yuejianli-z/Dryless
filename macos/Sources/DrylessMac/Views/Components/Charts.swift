@@ -244,7 +244,7 @@ struct RateLegend: View {
                 .frame(maxWidth: 88, maxHeight: 4)
             Text(language == .zh ? "\(Int(maximum))+ 次/分" : "\(Int(maximum))+ /min")
             Spacer(minLength: 3)
-            RoundedRectangle(cornerRadius: 2).strokeBorder(.secondary, lineWidth: 1).frame(width: 10, height: 10)
+            Circle().strokeBorder(.secondary, lineWidth: 1).frame(width: 7, height: 7)
             Text(language == .zh ? "缺失" : "Missing")
         }
         .font(.caption2.monospacedDigit())
@@ -254,16 +254,18 @@ struct RateLegend: View {
 }
 
 struct MinuteStripChart: View, Equatable {
+    /// The entire recent session supplies a shared vertical scale for every window.
     var records: [MinuteBlinkRecord]
     var language: AppLanguage
-    var showsValidityDetail = true
-    var emptyText: String? = nil
     var slotCount: Int = 30
     @State private var selection: Int?
+    @State private var hover: Int?
+    @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.slotCount == rhs.slotCount && lhs.language == rhs.language &&
-        lhs.showsValidityDetail == rhs.showsValidityDetail && lhs.emptyText == rhs.emptyText &&
         lhs.records == rhs.records
     }
 
@@ -275,143 +277,174 @@ struct MinuteStripChart: View, Equatable {
     var body: some View {
         if records.isEmpty {
             EmptyChartState(
-                icon: "chart.bar.xaxis",
-                text: emptyText ?? (language == .zh ? "完成首个有效分钟后显示" : "Appears after the first valid minute")
+                icon: "chart.xyaxis.line",
+                text: language == .zh ? "记录满 1 分钟后显示" : "Appears after one recorded minute"
             )
         } else {
-            // Capture the value outside GeometryReader so reused rows update with the detail.
-            let activeIndex = selectedIndex
             let slots = plottedRecords
             let rates = slots.map(MinuteStrip.rate)
-            let ceiling = max(30, rates.compactMap { $0 }.max() ?? 30)
+            let ceiling = MinuteStrip.ceiling(for: records)
+            let inspected = hover ?? selection ?? slotCount - 1
+            let active = min(slotCount - 1, max(0, inspected))
             VStack(spacing: 5) {
                 GeometryReader { proxy in
-                    let columns = MinuteStrip.columns(slots: slotCount, width: proxy.size.width)
-                    let rows = slotCount / columns
-                    let width = max(1, proxy.size.width / CGFloat(columns))
-                    let height = max(1, (proxy.size.height - CGFloat(rows - 1) * 3) / CGFloat(rows))
-                    VStack(spacing: 3) {
-                        ForEach(0..<rows, id: \.self) { row in
-                            let start = row * columns
-                            HStack(alignment: .bottom, spacing: 0) {
-                                ForEach(start..<(start + columns), id: \.self) { index in
-                                    minuteColumn(selected: index == activeIndex, rate: rates[index],
-                                                 width: width, height: height, ceiling: ceiling)
-                                }
-                            }
-                        }
+                    Canvas { context, size in
+                        draw(in: &context, width: size.width, rates: rates, ceiling: ceiling, active: active)
                     }
                     .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0).onEnded { value in
-                            let row = min(rows - 1, max(0, Int(value.location.y / (height + 3))))
-                            let column = min(columns - 1, max(0, Int(value.location.x / width)))
-                            selection = row * columns + column
+                    .onContinuousHover { phase in
+                        if case .active(let point) = phase {
+                            hover = MinuteStrip.index(at: point.x, width: proxy.size.width, slots: slotCount)
+                        } else {
+                            hover = nil
                         }
-                    )
+                    }
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            focused = true
+                            let index = MinuteStrip.index(at: value.location.x, width: proxy.size.width, slots: slotCount)
+                            selection = index
+                            hover = nil
+                        })
                 }
-
-                selectedDetail(record: slots[activeIndex], rate: rates[activeIndex])
+                HStack(spacing: 12) {
+                    selectedDetail(record: slots[active], rate: rates[active])
+                    Spacer(minLength: 0)
+                    RateLegend(language: language).frame(width: 205)
+                }
+                .frame(height: 18)
             }
             .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
             .onMoveCommand { direction in
-                if direction == .left { selection = max(0, selectedIndex - 1) }
-                if direction == .right { selection = min(slotCount - 1, selectedIndex + 1) }
+                if direction == .left { step(-1, from: active) }
+                if direction == .right { step(1, from: active) }
             }
-            .onChange(of: slotCount) { _, _ in selection = nil }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(language == .zh ? "眨眼节律，最近 \(slotCount) 分钟" : "Blink rhythm, last \(slotCount) minutes")
+            .accessibilityValue(accessibleReading(record: slots[active], rate: rates[active]))
+            .accessibilityAdjustableAction { direction in
+                step(direction == .increment ? 1 : -1, from: active)
+            }
+            .onChange(of: slotCount) { _, _ in selection = nil; hover = nil }
         }
     }
 
-    private var selectedIndex: Int {
-        min(slotCount - 1, max(0, selection ?? (slotCount - 1)))
+    private func step(_ direction: Int, from index: Int) {
+        hover = nil
+        selection = min(slotCount - 1, max(0, index + direction))
     }
 
-    @ViewBuilder
-    private func selectedDetail(record: MinuteBlinkRecord?, rate: Double?) -> some View {
-        Group {
-            if let record {
-                HStack(spacing: 10) {
-                    Text(record.bucketStart.formatted(Formatters.chartClock(L10n.locale(language)).minute(.twoDigits)))
-                    Spacer()
-                    Text(rate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") } ?? (language == .zh ? "缺失" : "Missing"))
-                    if rate != nil, let blinks = record.blinks {
-                        Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
-                    }
-                    if showsValidityDetail, let validSeconds = record.validSeconds {
-                        Text(language == .zh
-                            ? "\(Int(validSeconds)) 秒有效"
-                            : "\(Int(validSeconds)) s valid")
-                    }
-                }
-            } else {
-                HStack {
-                    Text(language == .zh ? "过去 \(slotCount) 分钟" : "Past \(slotCount) minutes")
-                    Spacer()
-                    Text(language == .zh ? "该分钟无记录" : "No record for this minute")
-                }
-            }
+    private func draw(in context: inout GraphicsContext, width: CGFloat,
+                      rates: [Double?], ceiling: Double, active: Int) {
+        let pitch = width / CGFloat(slotCount)
+        let bottom: CGFloat = 68
+        let span: CGFloat = 62
+        let primary = scheme == .dark ? Color.white : Color.black
+        func point(_ i: Int) -> CGPoint {
+            let ratio = MinuteStrip.normalizedHeight(rate: rates[i] ?? 0, ceiling: ceiling)
+            return CGPoint(x: (CGFloat(i) + 0.5) * pitch, y: bottom - span * ratio)
         }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(.secondary)
-    }
+        func disk(_ p: CGPoint, _ radius: CGFloat) -> Path {
+            Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius,
+                                   width: 2 * radius, height: 2 * radius))
+        }
+        for division in 0...3 {
+            let y = bottom - span * CGFloat(division) / 3
+            var guide = Path()
+            guide.move(to: CGPoint(x: 0, y: y))
+            guide.addLine(to: CGPoint(x: width, y: y))
+            context.stroke(guide, with: .color(primary.opacity(division == 0 ? 0.13 : 0.09)),
+                           style: StrokeStyle(lineWidth: 0.7, dash: division == 0 ? [] : [2, 4]))
+        }
 
-    private func minuteColumn(selected: Bool, rate: Double?, width: CGFloat, height: CGFloat,
-                              ceiling: Double) -> some View {
-        // Reserve a baseline for every number. The hit area spans the column,
-        // while the frequency mark stays small even on a tall Stats card.
-        let compact = height < 34
-        let labelHeight: CGFloat = compact ? 12 : 16
-        let space: CGFloat = compact ? 1 : 5
-        let plotHeight = min(38, max(4, height - labelHeight - space - 2))
-        let marker = min(14, max(4, width * 0.52))
-        let bar = max(4, plotHeight * CGFloat((rate ?? 0) / ceiling))
-        let color = Color.primary.opacity(selected ? 0.40 : 0.21)
-        return VStack(spacing: space) {
-            ZStack(alignment: .bottom) {
-                if let rate {
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(color)
-                        .frame(width: marker, height: bar)
-                        .overlay(alignment: .top) {
-                            Capsule().fill(BrandPalette.rate(rate))
-                                .frame(width: marker, height: 4)
-                        }
-                } else {
-                    Capsule().strokeBorder(.secondary, lineWidth: 1)
-                        .frame(width: marker, height: 5)
-                }
-            }
-            .frame(height: plotHeight, alignment: .bottom)
-            Group {
-                if let rate {
-                    ViewThatFits(in: .horizontal) {
-                        Text(MinuteStrip.label(rate: rate, columnWidth: width)).fixedSize()
-                        Text(MinuteStrip.integerLabel(rate)).minimumScaleFactor(0.45)
-                    }
-                    .font(.system(size: width < 18 ? 9 : (width < 24 ? 10 : 12),
-                                  weight: selected ? .bold : .medium).monospacedDigit())
-                    .fontWidth(width < 24 ? .condensed : .standard)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .padding(.horizontal, width < 18 && rate >= 99.5 ? 0.75 : 1.5)
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: width, height: labelHeight)
+        let thickness = min(15, pitch * 0.60)
+        for i in rates.indices where rates[i] != nil {
+            let p = point(i)
+            let box = CGRect(x: p.x - thickness / 2, y: p.y - 2, width: thickness, height: bottom - p.y + 4)
+            context.fill(Path(roundedRect: box, cornerRadius: 2), with: .color(primary.opacity(i == active ? 0.34 : 0.19)))
         }
-        .frame(width: width, height: min(height, plotHeight + labelHeight + space + 6))
-        .background {
+
+        let radius: CGFloat = pitch >= 20 ? 3.35 : 2.45
+        for i in rates.indices {
+            let selected = active == i
+            let p = point(i)
+            let r = selected ? radius + 0.65 : radius
+            let cap = CGRect(x: p.x - thickness / 2, y: p.y - 2, width: thickness, height: 4)
+            let barMark = rates[i] != nil
             if selected {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(.primary.opacity(0.085))
-                    .padding(.horizontal, 0.5)
+                var rule = Path()
+                rule.move(to: CGPoint(x: p.x, y: 0))
+                rule.addLine(to: CGPoint(x: p.x, y: bottom + 5))
+                context.stroke(rule, with: .color(primary.opacity(0.27)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                let clearance = min(p.x, width - p.x, p.y) - 0.55
+                let extensionX = max(0, min(1.6, clearance - thickness / 2))
+                let highlight = barMark
+                    ? Path(roundedRect: cap.insetBy(dx: -extensionX, dy: -1.6), cornerRadius: 3.6)
+                    : disk(p, min(r + 1.8, max(r, clearance)))
+                context.stroke(highlight, with: .color(primary.opacity(focused ? 0.95 : 0.65)), lineWidth: 1)
+            }
+            guard let rate = rates[i] else {
+                context.stroke(disk(p, r), with: .color(primary.opacity(0.55)), lineWidth: 1.15)
+                continue
+            }
+            let mark = Path(roundedRect: cap, cornerRadius: 2)
+            context.fill(mark, with: .color(BrandPalette.rate(rate)))
+            if differentiate || scheme == .light {
+                context.stroke(mark, with: .color(primary.opacity(differentiate ? 0.65 : 0.2)), lineWidth: 0.8)
+            }
+
+            // Use one baseline at every density, without reducing the height of the plot.
+            let dense = pitch < 18
+            let ink = primary.opacity(selected ? 1 : (scheme == .dark ? 0.78 : 0.74))
+            func resolve(_ text: String) -> GraphicsContext.ResolvedText {
+                context.resolve(Text(text)
+                    .font(.system(size: dense ? 10 : 11.5, weight: selected ? .bold : .medium).monospacedDigit())
+                    .fontWidth(dense ? .condensed : .standard).foregroundColor(ink))
+            }
+            let available = max(1, pitch - (pitch < 12 ? 1.8 : 2.5))
+            let proposed = resolve(MinuteStrip.label(rate: rate, columnWidth: pitch))
+            let label = proposed.measure(in: CGSize(width: 200, height: 30)).width <= available
+                ? proposed : resolve(MinuteStrip.integerLabel(rate))
+            let size = label.measure(in: CGSize(width: 200, height: 30))
+            var inkContext = context
+            inkContext.translateBy(x: p.x, y: 86)
+            inkContext.scaleBy(x: min(1, available / max(1, size.width)), y: 1)
+            inkContext.draw(label, at: .zero)
+        }
+    }
+
+    private func timestamp(_ record: MinuteBlinkRecord) -> String {
+        record.bucketStart.formatted(Formatters.chartClock(L10n.locale(language)).minute(.twoDigits))
+    }
+
+    private func accessibleReading(record: MinuteBlinkRecord?, rate: Double?) -> String {
+        let time = record.map(timestamp) ?? ""
+        guard let rate else { return time + (language == .zh ? " 缺失" : " Missing") }
+        return time + " " + Formatters.rate(rate) + (language == .zh ? " 次/分" : " per minute")
+    }
+
+    private func selectedDetail(record: MinuteBlinkRecord?, rate: Double?) -> some View {
+        HStack(spacing: 9) {
+            if let record {
+                Text(timestamp(record)).foregroundStyle(.secondary)
+            }
+            Text(rate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") }
+                    ?? (language == .zh ? "缺失" : "Missing"))
+                .fontWeight(.semibold)
+            if let record, rate != nil, let blinks = record.blinks {
+                Text(language == .zh ? "\(blinks) 次" : (blinks == 1 ? "1 blink" : "\(blinks) blinks"))
+                    .foregroundStyle(.secondary)
+                if let seconds = record.validSeconds {
+                    Text(language == .zh ? "\(Int(seconds)) 秒有效" : "\(Int(seconds)) s valid")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
-        .frame(width: width, height: height, alignment: .bottom)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(rate.map { Formatters.rate($0) + (language == .zh ? " 次/分" : " /min") } ?? (language == .zh ? "缺失" : "Missing"))
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .font(.caption.monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
     }
 }
 

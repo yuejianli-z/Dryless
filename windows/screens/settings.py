@@ -272,6 +272,7 @@ class SettingsScreen(QWidget):
     themeChanged = pyqtSignal(str)
     cameraPolicySaved = pyqtSignal()
     historyChanged = pyqtSignal()
+    historyCleared = pyqtSignal(float)
     maintenanceFailed = pyqtSignal(bool)
     offlineChanged = pyqtSignal(bool)
 

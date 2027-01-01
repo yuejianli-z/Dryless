@@ -35,6 +35,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/qa_live_metrics.py
+      - name: Check stable baselines and decimal alignment at narrow widths
+        run: python tools/qa_metric_alignment.py
       - name: Check minute labels and selection in both themes
         run: python tools/qa_minute_strip.py
       - name: Check the rolling rate during rest and tracking loss

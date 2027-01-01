@@ -259,6 +259,8 @@ class PreferencesPage(QWidget):
             self.screen.maintenanceFailed.emit(True)
             self.notice.setText(self._failure_text())
             return
+        if clear:
+            self.screen.historyCleared.emit(history_store.history_cutoff())
         self._poll.start()
         self.sync()
 

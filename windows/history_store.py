@@ -203,6 +203,12 @@ def apply_policy_async():
     return _apply_policy(False)
 
 
+def history_cutoff():
+    """The same monotonic boundary that invalidates writes on an explicit clear."""
+    with _LOCK:
+        return _not_before
+
+
 def clear_history_async():
     """Invalidate open exports and partial minutes, then drain and clear on the writer."""
     return _apply_policy(True)

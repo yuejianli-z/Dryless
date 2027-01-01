@@ -1,4 +1,4 @@
-"""Saved blink history with a day/week/month bubble timeline."""
+"""Saved blink history and the current session's independent minute timeline."""
 import math
 import os
 import sqlite3
@@ -17,6 +17,7 @@ import history_store
 import theme as T
 from stats_data import aggregate_periods, choose_grain
 from widgets import Card
+from widgets.rhythm_panel import RhythmPanel
 from widgets.selection_popup import StyledComboBox, StyledDateEdit
 from widgets.soft_icon import SoftIcon
 from widgets.time_bubble_chart import TimeBubbleChart, rate_label
@@ -121,8 +122,8 @@ class _MetricNumberRow(QWidget):
 class _Metric(Card):
     """One restrained metric: a label above numbers and smaller baseline units."""
     def __init__(self, icon_name):
-        super().__init__(padding=(18, 8, 16, 8))
-        self.setFixedHeight(84)
+        super().__init__(padding=(18, 5, 16, 5))
+        self.setFixedHeight(72)
         self.setStyleSheet(
             "QFrame#Card{background:transparent;border:none;}")
         self.setMinimumWidth(145)
@@ -186,7 +187,7 @@ class StatsScreen(QWidget):
     _loaded = pyqtSignal(int, object)
     _exported = pyqtSignal(object, object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, session=None):
         super().__init__(parent)
         self._range = "30"
         self._grain = "auto"
@@ -215,7 +216,7 @@ class StatsScreen(QWidget):
         self.destroyed.connect(self._export_cancelled.set)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(14)
+        root.setSpacing(8)
 
         self.page_header = QWidget(self)
         self.page_header.setFixedHeight(36)
@@ -262,12 +263,17 @@ class StatsScreen(QWidget):
             metrics.addWidget(metric, 1)
         root.addWidget(self._metrics_frame)
 
-        chart_card = Card(padding=(16, 16, 16, 16))
+        chart_card = Card(padding=(16, 8, 16, 8))
+        chart_card.layout().setSpacing(4)
         chart_card.setObjectName("StatsChart")
         chart_card.setStyleSheet(
             f"QFrame#StatsChart{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}")
         controls = QHBoxLayout()
         controls.setSpacing(10)
+        self._back_button = self._button()
+        _reserve_width(self._back_button, "← 返回", "← Back", padding=24)
+        self._back_button.clicked.connect(self._go_back)
+        controls.addWidget(self._back_button)
         range_frame = QFrame()
         range_frame.setObjectName("HistoryRange")
         range_frame.setStyleSheet(f"QFrame#HistoryRange{{background:{T.C_SURFACE};border-radius:{T.R_SM}px;}}")
@@ -303,7 +309,6 @@ class StatsScreen(QWidget):
         self._grain_combo.currentIndexChanged.connect(self._grain_changed)
         controls.addWidget(self._grain_combo)
         chart_card.layout().addLayout(controls)
-        chart_card.layout().addSpacing(8)
 
         self._custom = QWidget()
         self._custom.setStyleSheet("background:transparent;border:none;")
@@ -332,18 +337,15 @@ class StatsScreen(QWidget):
         custom.addWidget(self._date_error)
         custom.addStretch(1)
         chart_card.layout().addWidget(self._custom)
-        chart_card.layout().addSpacing(8)
         chart_heading = QHBoxLayout()
         chart_heading.setSpacing(10)
-        self._back_button = self._button()
-        _reserve_width(self._back_button, "← 返回", "← Back", padding=24)
-        self._back_button.setMinimumHeight(26)
-        self._back_button.clicked.connect(self._go_back)
-        chart_heading.addWidget(self._back_button)
         self._chart_title = _label(size=T.TYPE_SECTION, weight=600)
         self._chart_title.setFixedHeight(24)
-        self._chart_title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        chart_heading.addWidget(self._chart_title, 1)
+        chart_heading.addWidget(self._chart_title)
+        self._reference_note = _label(size=T.TYPE_CAPTION, color=T.C_TEXT2)
+        self._reference_note.setFixedHeight(20)
+        self._reference_note.setAccessibleDescription('NEI: https://www.nei.nih.gov/eye-health-information/healthy-vision/nei-for-kids/visual-system')
+        chart_heading.addWidget(self._reference_note, 1)
         self._chart_hint = _label(size=T.TYPE_CAPTION, color=T.C_TEXT2)
         self._chart_hint.setFixedHeight(20)
         _reserve_width(self._chart_hint, "每小时", "Hourly", "每天", "Daily", "每周", "Weekly", "每月", "Monthly", padding=2)
@@ -359,13 +361,6 @@ class StatsScreen(QWidget):
         self._help_button.clicked.connect(self._show_chart_help)
         chart_heading.addWidget(self._help_button)
         chart_card.layout().addLayout(chart_heading)
-        chart_card.layout().addSpacing(6)
-        self._reference_note = _label(size=T.TYPE_CAPTION, color=T.C_TEXT2)
-        self._reference_note.setFixedHeight(20)
-        self._reference_note.setWordWrap(False)
-        self._reference_note.setAccessibleDescription('NEI: https://www.nei.nih.gov/eye-health-information/healthy-vision/nei-for-kids/visual-system')
-        chart_card.layout().addWidget(self._reference_note)
-        chart_card.layout().addSpacing(4)
         self._chart = TimeBubbleChart()
         self._chart.periodClicked.connect(self._drill)
         chart_card.layout().addWidget(self._chart, 1)
@@ -391,11 +386,20 @@ class StatsScreen(QWidget):
         self._chart_note.hide()
         root.addWidget(chart_card, 1)
 
+        # Stay visible even if saving is off or the selected history range is empty.
+        self.rhythm = RhythmPanel(session=session)
+        self.rhythm.setFixedHeight(136)
+        root.addWidget(self.rhythm)
+
         self._explanation = _label(size=T.TYPE_CAPTION, color=T.C_TEXT2)
         self._explanation.setWordWrap(True)
         self._explanation.hide()
         # Deliberately avoid opening the store until this page is requested.
         self._render()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.rhythm.setFixedHeight(max(136, min(162, self.height() - 470)))
 
     def _button(self):
         button = QPushButton()
@@ -621,7 +625,7 @@ class StatsScreen(QWidget):
             units = (f"/ {day_count:,} 天", f"/ {day_count:,} {day_unit}")
             self._metrics[2].set_unit(_tr(*units), units)
             self._metrics[3].set_unit(_tr("次/分", "/min"), ("次/分", "/min"))
-        self._chart_title.setText(_tr("眨眼频率与记录时长", "Blink frequency and recorded time"))
+        self._chart_title.setText(_tr("眨眼频率与记录时长", "Blink rate and recorded time"))
         names = {"hour": _tr("每小时", "Hourly"), "day": _tr("每天", "Daily"),
                  "week": _tr("每周", "Weekly"), "month": _tr("每月", "Monthly")}
         self._chart_hint.setText(names[self._effective_grain])
@@ -633,11 +637,16 @@ class StatsScreen(QWidget):
         self._chart.set_language()
         self._help_button.setAccessibleName(_tr("图表说明", "About this chart"))
         self._help_button.setAccessibleDescription(_tr("查看计算方式、颜色与参考范围", "Frequency, colors and reference range"))
-        self._reference_note.setText(_tr('浅绿带为一般参考 15–20 次/分   ·   灰虚线为本期平均   ·   空心点表示缺失', 'Green band 15–20/min   ·   Dashed line shows average   ·   Hollow dots mark gaps'))
+        self._reference_note.setText(_tr("浅绿带为参考范围 15–20 次/分 · 虚线为均值 · 空心点为缺失",
+                                         "Green band 15–20/min · Dashed line for mean · Hollow dots for gaps"))
         self._metrics[3].setAccessibleDescription(_tr(f'总眨眼 {total:,} ÷ 记录分钟 {minutes:,.2f}', f'{total:,} blinks ÷ {minutes:,.2f} recorded minutes'))
         has_points = any(p["minutes"] for p in self._points)
-        self._chart.setVisible(has_points and not self._load_error)
-        self._empty.setVisible(not has_points or self._load_error)
+        # Hide the previous view first. If both briefly participate in the
+        # layout, Qt expands a small window to fit both minimum heights.
+        show_chart = has_points and not self._load_error
+        current, other = (self._chart, self._empty) if show_chart else (self._empty, self._chart)
+        other.hide()
+        current.show()
         self._empty_title.setText(_tr("这段时间还没有记录", "No records in this period"))
         self._empty_description.setText(_tr("试试其他日期范围，或使用 Dryless 开始积累记录。", "Try another date range, or use Dryless to start recording."))
         if not config.SAVE_HISTORY:
@@ -665,7 +674,8 @@ class StatsScreen(QWidget):
             messages.append(_tr("本机历史可能未完整清理，请检查文件权限。",
                                 "History cleanup incomplete. Check file permissions."))
         if not config.SAVE_HISTORY:
-            messages.append(_tr("已关闭历史保存，仅显示之前保存的记录。", "Saving is off. Only previously saved records appear here."))
+            messages.append(_tr("已关闭历史保存，仍可查看已有记录和实时眨眼节律。",
+                                "Saving is off. Past records and live blink rhythm remain available."))
         if self._write_error:
             messages.append(_tr("部分记录未能保存，请检查可用空间或文件权限。",
                                 "Some records could not be saved. Check disk space or file permissions."))
@@ -816,4 +826,5 @@ class StatsScreen(QWidget):
         self._refresh()
 
     def retranslate(self):
+        self.rhythm.retranslate()
         self._render()

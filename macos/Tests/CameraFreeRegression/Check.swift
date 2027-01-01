@@ -48,6 +48,20 @@ struct TrialChecks {
             let measured = MinuteStrip.rate(for: record)
             precondition(abs((measured ?? -1) - (rate ?? -1)) < 1e-8)
         }
+        for (available, expected) in [(0, 15), (15, 15), (16, 30), (30, 30), (31, 60), (60, 60)] {
+            precondition(SessionWindow.automatic.count(for: available) == expected)
+        }
+        let scale = MinuteStrip.ceiling(for: records)
+        for window in SessionWindow.allCases {
+            controller.rhythmWindow = window
+            let count = controller.rhythmWindow.count(for: records.count)
+            let session = controller.snapshot.recentMinutes
+            precondition(session == records && MinuteStrip.ceiling(for: session) == scale)
+            let stored = try await controller.readHistory { try $0.loadRecords() }
+            precondition(stored == records)
+            precondition(count == (window == .fifteen ? 15 : window == .thirty ? 30 : 60))
+            print("PASS shared window, fixed scale and unchanged history", window.rawValue)
+        }
         for count in [15, 30, 60] {
             let slice = Array(records.suffix(count))
             let expected = Double(slice.compactMap(\.blinks).reduce(0, +)) * 60 /

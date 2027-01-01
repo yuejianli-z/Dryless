@@ -5,8 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-profile = tempfile.TemporaryDirectory(prefix='dryless-live-qa-')
+profile = tempfile.TemporaryDirectory(prefix='dryless-live-qa-', dir=ROOT)
 os.environ['DRYLESS_DATA_DIR'] = profile.name
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
@@ -14,7 +15,7 @@ from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage, QPainter
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
-from widgets.time_bubble_chart import TimeBubbleChart, _color, _scale, _rate_text
+from widgets.time_bubble_chart import TimeBubbleChart, _color, _scale
 from widgets.trend_chart import TrendChart
 
 app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyleSheet(GLOBAL_QSS)
@@ -24,7 +25,7 @@ def check(name, value):
 
 def check_minute_tiles():
     chart = TrendChart()
-    chart.resize(808, 72)
+    chart.resize(750, 78)
     painted = []
 
     class TilePainter(QPainter):
@@ -33,7 +34,7 @@ def check_minute_tiles():
             super().drawText(rect, flags, label)
 
     # A single long or fractional value used to suppress every number in the row.
-    for n in (15, 16, 30, 31, 60):
+    for n, window in ((15, 15), (16, 30), (30, 30), (31, 60), (60, 60)):
         values = [5.9, None, 0, 18.5, 123.4] + [11] * (n - 5)
         chart.setData(values)
         tiles = chart._tiles()
@@ -42,15 +43,22 @@ def check_minute_tiles():
             chart.grab()
         digits = [(pt, s) for pt, s in painted
                   if pt.y() < tiles[-1].bottom() and s.replace('.', '').isdigit()]
-        expected = ['5.9', '0', '18.5', '123.4'] if n == 15 else ['5.9', '0', '19', '123']
+        expected = {15: ['5.9', '0', '18.5', '123.4'],
+                    30: ['5.9', '0', '19', '123'],
+                    60: ['6', '0', '19', '123']}[window]
+        check(f'{n} minute slots share a single row',
+              len(tiles) == window and all(a.center().x() < b.center().x()
+                  and a.top() == b.top() for a, b in zip(tiles, tiles[1:])))
         check(f'{n} minute labels preserve zero and gaps',
               [s for _, s in digits] == expected + ['11'] * (n - 5))
         filled = [tile for tile, value in zip(tiles[-n:], values) if value is not None]
-        check(f'{n} minute labels centered in the correct row',
-              all(tile.contains(point) for tile, (point, _) in zip(filled, digits)))
+        check(f'{n} minute labels below the bars on one line',
+              len({pt.y() for pt, _ in digits}) == 1 and
+              all(abs(tile.center().x() - point.x()) < .01 and point.y() > chart._baseline() + 2
+                  for tile, (point, _) in zip(filled, digits)))
     for slot in (0, 29, 30, 59, 1):
         QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[slot].center().toPoint())
-        check(f'click minute {slot} in two-row chart', chart._selected == slot)
+        check(f'click minute {slot} in single row', chart._selected == slot)
     chart.setWindow(60)
     chart.setData([None, 0, 5.9])
     QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[-1].center().toPoint())
@@ -64,30 +72,29 @@ def check_minute_tiles():
     chart.deleteLater()
 
 def check_minute_colors():
-    def luma(color):
-        channels = (color.redF(), color.greenF(), color.blueF())
-        return sum(weight * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4)
-                   for weight, c in zip((.2126, .7152, .0722), channels))
-
     chart = TrendChart()
-    chart.resize(1080, 72)
-    values = [0, 3.6, 6.3, 12.1, 15, 20, None]
+    chart.resize(750, 78)
+    # Same seven fractional readings as the Mac regression, including two
+    # reduced to the same digit in a narrow column but with distinct ink.
+    values = [12.1, 6.3, 6.2, 5.1, 7.4, 11.4, 3.6, 0, 15, 20, None]
     chart.setData(values)
     mode = 'dark' if ui.T.DARK else 'light'
-    expected = ['#a63e53', '#f17065', '#f7a248', '#a0d86e', '#65cb91', '#4bb9af']
+    expected = ['#a0d86e', '#f7a248', '#f7a048', '#f68955', '#f8b849', '#bfdb63',
+                '#f17065', '#a63e53', '#65cb91', '#4bb9af']
     rows = []
     for window in (15, 30, 60):
         chart.setWindow(window)
         image = chart.grab().toImage()
         dpr = image.devicePixelRatio()
-        # Sample actual tile fills inside their left edges, away from the digits.
-        row = [image.pixelColor(round((r.left() + 2.5) * dpr), round(r.center().y() * dpr))
-               for r in chart._tiles()[-len(values):]]
-        rows.append([c.name() for c in row])
+        # Read the middle of each four-pixel cap. The bar beneath is neutral.
+        caps = chart._caps()[-len(values):]
+        check(f'{mode} {window} only missing has no cap',
+              [r is None for r in caps] == [v is None for v in values])
+        row = [image.pixelColor(int(r.center().x() * dpr), int(r.center().y() * dpr)).name()
+               if r is not None else None for r in caps]
+        rows.append(row)
         check(f'{mode} {window} minute distinct rates, zero and gap', len(set(rows[-1])) == len(values))
-        check(f'{mode} {window} minute fills match the shared samples', rows[-1][:-1] == expected)
-        check(f'{mode} {window} separate coral, orange and green',
-              row[2].green() - row[1].green() >= 45 and row[2].red() - row[3].red() >= 80)
+        check(f'{mode} {window} cap colours match raw rates', row == expected + [None])
     check(f'{mode} colour independent of window size', rows[0] == rows[1] == rows[2])
     # Both full and partial history bubbles should match the minute cells.
     history = TimeBubbleChart()
@@ -114,12 +121,6 @@ def check_minute_colors():
     check(f'{mode} legend matches chart', len(stops) == 11 and
           all(_color(position * 20) == color for position, color in stops))
     check(f'{mode} ink saturates at 20', _color(27.4) == _color(20) != _color(19))
-    contrasts = []
-    for tenth in range(201):
-        value = tenth / 10
-        fg, bg = luma(_rate_text(value)), luma(_color(value))
-        contrasts.append((max(fg, bg)+.05)/(min(fg, bg)+.05))
-    check(f'{mode} digit contrast across 201 rates', min(contrasts) >= 4.5)
     chart.deleteLater()
 
 def check_digit_positions(lang):
@@ -185,6 +186,26 @@ try:
     for blinks, expected_mean in ((1, '<0.1'), (2, '<0.1'), (3, '0.1'), (0, '0.0')):
         w._on_stats(dict(base, minute_history=[blinks] + [0]*29, minute_valid_seconds=[60]*30))
         check(f'30 min {blinks} blinks mean', screen._frequency_value.text() == expected_mean)
+    panels = screen.rhythm, w.stats.rhythm
+    roll = dict(base, minute_history=(9,) * 60, minute_valid_seconds=(60,) * 60,
+                minute_times=tuple(f"23:{i:02}" for i in range(60)), last_minute_start=3600)
+    changes = QSignalSpy(screen.rhythm.session.samplesChanged)
+    w._on_stats(roll)
+    for _ in range(100):
+        w._on_stats(roll)
+    check("No minute redraw on repeated frame snapshots", len(changes) == 1)
+    w._on_stats(dict(roll, minute_times=roll["minute_times"][1:] + ("00:00",), last_minute_start=3660))
+    check("Identical minute values still roll at midnight",
+          len(changes) == 2 and all("00:00" in p.trend.accessibleDescription() for p in panels))
+    for count, minutes in ((15, 15), (16, 30), (30, 30), (31, 60)):
+        w._on_stats(dict(base, minute_history=(1,) * count, minute_valid_seconds=(0,) * count))
+        check(f"Auto window includes {count} missing slots",
+              all(p.mean.text() == "—" and p.trend.windowMinutes() == minutes for p in panels))
+    w.stats.rhythm.buttons[30].click()
+    screen.resetSession()
+    check("Reset clears both charts and keeps the time choice",
+          all(p.buttons[30].isChecked() and not p.trend._data for p in panels))
+    screen.rhythm.buttons[None].click()
     rest = dict(base, eye_state='resting', display_eye_state='resting', resting=True,
                 eye_open=False, alert_level=-1, no_blink=0, reminder_elapsed=0)
     for micro in (False, True):

@@ -45,6 +45,7 @@ from i18n import t
 
 import theme as T
 from widgets import Sidebar, TitleBar, AlertStrip
+from widgets.rhythm_panel import RhythmSession
 from widgets.window_frame import apply_window_shape
 from widgets.interaction_policy import install_no_hover_popups
 from screens.monitor import MonitorScreen
@@ -232,6 +233,7 @@ class DetectorWorker(QThread):
             minute.blinks, minute.index, stamp, minute.valid_seconds,
             on_commit=self.minuteCommitted.emit, on_error=self.historyError.emit,
             session_id=session_id, bucket_monotonic=self._session_monotonic + 60 * minute.index)
+        return stamp
 
     def request_stop(self):
         self._stop_requested.set()
@@ -360,7 +362,9 @@ class DetectorWorker(QThread):
             policy = CapturePolicy()
             last_ui = last_preview = -math.inf
             last_event = None
-            minute_counts = minute_exposure = ()
+            minute_counts = minute_exposure = minute_times = ()
+            clock_labels = deque(maxlen=60)
+            last_minute_start = None
             frame_count = 0
             last_frame_at = started
             read_deadline = None
@@ -420,10 +424,13 @@ class DetectorWorker(QThread):
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)
-                    self._save_minute(session_id, minute)
+                    stamp = self._save_minute(session_id, minute)
+                    clock_labels.append(stamp.strftime("%H:%M"))
+                    last_minute_start = self._session_monotonic + minute.index * 60
                 if live['completed']:
                     minute_counts = tuple(self._minute_history)
                     minute_exposure = tuple(self._minute_valid_history)
+                    minute_times = tuple(clock_labels)
                 if draw:
                     self._publish_frame(frame, generation)
                     last_preview = sample_time
@@ -466,6 +473,8 @@ class DetectorWorker(QThread):
                         "session_sec": int(sample_time - started),
                         "minute_history": minute_counts,
                         "minute_valid_seconds": minute_exposure,
+                        "minute_times": minute_times,
+                        "last_minute_start": last_minute_start,
                     })
                 if missing:
                     remaining = read_deadline - time.monotonic()
@@ -583,10 +592,12 @@ class DrylessApp(QMainWindow):
             il.addWidget(w, 1)
             return inner
 
-        self.monitor = MonitorScreen()
-        self.stats = StatsScreen()
+        session = RhythmSession(self)
+        self.monitor = MonitorScreen(session=session)
+        self.stats = StatsScreen(session=session)
         self.sidebar.bindStarPrompt(self.stats, self.monitor)
         self.settings = SettingsScreen()
+        self.settings.historyCleared.connect(session.clear)
         self.settings.historyChanged.connect(self.stats.history_changed)
         self.settings.historyChanged.connect(self.monitor._render_state)
         self.settings.cameraPolicySaved.connect(self.monitor.clear_camera_warning)
