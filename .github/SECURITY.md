@@ -1,31 +1,55 @@
-# Security Policy
+# 安全与隐私 · Security and privacy
 
-## Privacy and Data Handling
+## 简体中文
 
-Dryless is intended to run locally. The app processes camera frames in memory and does not upload or store camera images or video.
+### 摄像头与本机记录
 
-The default folders for settings and numeric blink history are listed below.
+Dryless 在本机内存中分析摄像头画面，不保存或上传照片和视频。隐藏预览后，监测仍会继续。要释放摄像头，请关闭摄像头。
 
-- Windows uses `~/.dryless-redesign/`. It can import data from the older `~/.blink_reminder/` folder on first use.
-- macOS uses `~/Library/Application Support/Dryless/`. It saves update preferences in the system preferences store.
+设置和每分钟的眨眼统计默认保存在本机。
 
-## Update checks
+- Windows 使用 `~/.dryless-redesign/`，首次使用时可从旧目录 `~/.blink_reminder/` 导入数据。
+- macOS 使用 `~/Library/Application Support/Dryless/`，更新偏好保存在系统偏好设置中。
 
-Starting with v0.3.0, standard builds can request the latest public release from
-`https://api.github.com/repos/yuejianli-z/Dryless/releases/latest`. GitHub receives
-the network request, including the source IP address. Dryless sends no camera
-frames, history or settings. You can turn off automatic checks in Settings.
+### 联网与更新
 
-Before prompting, Dryless checks the stable version tag, project URL and metadata
-for a matching platform package. It opens the release page only when you click.
-The check does not download, verify the signature of, or run an installer.
+从 0.3.0 起，正式版可通过 [GitHub 的最新正式版接口](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) 检查更新。GitHub 会收到请求和来源 IP 地址。Dryless 不会随请求发送摄像头画面、眨眼记录或个人设置。
 
-## Reporting Security Issues
+你可以在设置中关闭自动检查，也可以手动检查或跳过某一版本。
 
-If you find a security or privacy issue, please do not disclose it publicly first. Open a private security advisory on GitHub if available, or contact the maintainer through the repository's preferred contact channel.
+提示更新前，Dryless 会核对正式版标签、项目地址和适用于当前平台的安装包信息。只有点击后才会打开发布页。检查过程不会下载安装包、验证安装包签名或运行安装程序。
 
-## Known Distribution Notes
+### 安装包与签名
 
-Release executables may be unsigned. Windows SmartScreen or antivirus software may display warnings for unsigned executables, especially for new open-source projects.
+Windows 版本可能未签名，SmartScreen 或防病毒软件可能显示警告。Mac 版使用临时签名，未经 Apple 公证。Gatekeeper 曾在 0.3.0 的测试中阻止应用打开。核对 SHA-256 可以检查文件是否与校验表一致，无法单独证明开发者的身份。
 
-The 0.3.0 macOS build has only an ad hoc signature and lacks notarization. Gatekeeper blocked it in testing. A matching file checksum alone does not establish the developer’s identity.
+### 报告安全问题
+
+如果发现安全或隐私问题，请先私下联系维护者。若仓库已启用 GitHub 私密漏洞报告，请通过该功能提交。也可以使用仓库列出的维护者联系方式。请勿在公开 Issue 中附上私人画面、历史记录或其他敏感信息。
+
+## English
+
+### Camera and local records
+
+Dryless processes camera frames in memory on your device. It never saves or uploads photos or video. Hiding the preview keeps monitoring active. Turn the camera off to release it.
+
+Dryless stores settings and minute-by-minute blink statistics locally by default.
+
+- Windows uses `~/.dryless-redesign/` and can import data from the older `~/.blink_reminder/` folder on first use.
+- macOS uses `~/Library/Application Support/Dryless/` and stores update preferences in system preferences.
+
+### Network access and updates
+
+Since 0.3.0, stable builds can check for updates through [GitHub’s latest release endpoint](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest). GitHub receives the request and your source IP address. Dryless sends no camera frames, blink history or settings with the request.
+
+In Settings, you can disable automatic checks, check manually or skip a version.
+
+Before prompting, Dryless checks the stable release tag, project URL and package information for your platform. The release page opens only when you click. The update check does not download an installer, verify its signature or run it.
+
+### Packages and signatures
+
+Windows builds may be unsigned and trigger SmartScreen or antivirus warnings. The Mac app has an ad hoc signature and has not been notarized by Apple. Gatekeeper blocked the 0.3.0 build in testing. A matching SHA-256 checksum confirms that a file matches the checksum list. It cannot establish the developer’s identity on its own.
+
+### Reporting security issues
+
+Please contact the maintainer privately first. Use GitHub’s private vulnerability reporting feature if the repository has it enabled, or use the maintainer contact channel listed in the repository. Keep private images, history and other sensitive information out of public issues.
