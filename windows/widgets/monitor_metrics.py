@@ -54,6 +54,7 @@ class MonitorMetrics(QWidget):
         self._anchor = None
         self._last_painted = 0.
         self._display_rate = None
+        self._ring_color = None
         self._next_rate_update = 0.
         self._ring_transition = None
         self._ring_clock = QTimer(self)
@@ -67,7 +68,7 @@ class MonitorMetrics(QWidget):
         self._last_painted = 0.
         self._stop_ring()
         self._next_rate_update = 0.
-        self._display_rate = self.rate
+        self._sync_rate(hidden=True)
         super().hideEvent(event)
 
     def _stop_ring(self):
@@ -91,24 +92,31 @@ class MonitorMetrics(QWidget):
         half = self.width() // 2
         self.update(half, 0, self.width()-half, max(0, self.height()-54))
 
-    def _sync_rate(self):
+    def _sync_rate(self, hidden=False):
         # Keep the actual rolling calculation untouched. Only the visible
         # reading is sampled, and unavailable data clears it immediately.
         raw = self.rate
         target = round(raw, 1) if raw is not None else None
-        live = (self.state.get('sample_time') is not None and self.isVisible()
+        live = (not hidden and self.state.get('sample_time') is not None and self.isVisible()
                 and not self.window().isMinimized())
         now = monotonic()
+        if live and raw is not None and now < self._next_rate_update:
+            return
+        # Sample ink and text together. Two rates that display the same
+        # tenth can still map to different colours in the minute strip.
+        color = _color(raw) if raw is not None else None
         if not live or target is None:
             self._stop_ring()
             self._display_rate = target
+            self._ring_color = color
             self._next_rate_update = 0.
             return
-        if now < self._next_rate_update or target == self._display_rate:
+        if target == self._display_rate and color == self._ring_color:
             return
         previous = self._arc_value(now)
         animate = self._display_rate is not None and previous != min(self._RING_SCALE, target)
         self._display_rate = target
+        self._ring_color = color
         self._next_rate_update = now + self._RATE_INTERVAL
         if animate:
             self._ring_transition = now, previous
@@ -193,10 +201,9 @@ class MonitorMetrics(QWidget):
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
 
-        # Changes below the displayed precision do not require repainting the
-        # frequency ring or the 20-minute track. Retain exact values in state.
+        # Skip updates when neither the digits nor the sampled colour changed.
         key = (
-            ready, running, paused, value,
+            ready, running, paused, value, self._ring_color,
             self.present, state.get('alert_level'), state.get('microbreak_active'),
             self.break_remaining,
             config.NO_BLINK_ALERT_SEC, config.ALERT_INTERVAL_SEC, config.LANGUAGE, T.APPEARANCE,
@@ -353,10 +360,18 @@ class MonitorMetrics(QWidget):
         self._ring_rect, self._ring_scale = ring, scale
         pen = QPen(rail, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, -270*16)
-        if value is not None and arc > 0:
-            pen.setColor(_color(value, 16)); p.setPen(pen)
-            p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, round(-270*16*arc/scale))
+        path = ring.adjusted(5, 5, -5, -5)
+        p.drawArc(path, 225*16, -270*16)
+        if self._ring_color is not None:
+            pen.setColor(self._ring_color)
+            p.setPen(pen)
+            span = round(-270*16*arc/scale)
+            if span:
+                p.drawArc(path, 225*16, span)
+            else:
+                # A measured zero has a round cap at 225°. Missing data has none.
+                offset = path.width() / (2 * math.sqrt(2))
+                p.drawPoint(path.center() + QPointF(-offset, offset))
         reading(ring.center().x(), value)
         text(QRectF(ring.x(), unit_y, diameter, 18), _tr('次/分', 'blinks/min') if value is not None else (_tr('采集中', 'Collecting') if active else _tr('暂无数据', 'No data')), unit_size, align=center)
         text(QRectF(ring.center().x()-31, bar_y+8, 62, 17), f'0 — {scale}+', 12 if T.DARK else 11, T.C_TEXT2, align=center)

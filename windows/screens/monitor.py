@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
 import config
 from microbreak import PRESENCE_MINUTES
 from live_metrics import frequency, MIN_VALID_SECONDS
+from widgets.time_bubble_chart import rate_label
 import theme as T
 from widgets import CameraView, TrendChart
 from widgets.selection_popup import StyledComboBox
@@ -485,7 +486,7 @@ class MonitorScreen(QWidget):
         available = [item for item in self._live_samples[-window:] if item is not None]
         duration = sum(item[1] for item in available)
         rate = sum(item[0] for item in available) * 60 / duration if duration else None
-        self._frequency_value.setText(f'{rate:.1f}' if rate is not None else '—')
+        self._frequency_value.setText(rate_label(rate) if rate is not None else '—')
         self._frequency_unit.setVisible(bool(available))
         self._frequency_value.setVisible(bool(available))
         caption = _tr(f"最近 {window} 分钟 · 每格 1 分钟", f"Last {window} minutes · 1 minute per tile")

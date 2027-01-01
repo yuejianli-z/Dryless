@@ -1,5 +1,6 @@
 """Desktop rendering/interaction checks with synthetic data, never live camera data."""
 import math, os, sys, json, tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
@@ -10,10 +11,10 @@ import ui, config
 from main import GLOBAL_QSS
 from PyQt6.QtWidgets import QApplication, QToolTip
 from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PyQt6.QtGui import QColor, QFontMetricsF, QHelpEvent, QImage, QPainter
+from PyQt6.QtGui import QFontMetricsF, QHelpEvent, QImage, QPainter
 from PyQt6.QtTest import QSignalSpy, QTest
 from microbreak import PRESENCE_SECONDS
-from widgets.time_bubble_chart import TimeBubbleChart, _color, _scale, COLOR_HIGH
+from widgets.time_bubble_chart import TimeBubbleChart, _color, _scale, _rate_text
 from widgets.trend_chart import TrendChart
 
 app=QApplication([]);app.setStyle('Fusion');ui.load_bundled_fonts();app.setStyleSheet(GLOBAL_QSS)
@@ -39,8 +40,9 @@ def check_minute_tiles():
         painted.clear()
         with patch('widgets.trend_chart.QPainter', TilePainter):
             chart.grab()
-        digits = [(pt, s) for pt, s in painted if s.replace('.', '').isdigit()]
-        expected = ['5.9', '0', '18.5', '123.4'] if n == 15 else ['6', '0', '19', '123']
+        digits = [(pt, s) for pt, s in painted
+                  if pt.y() < tiles[-1].bottom() and s.replace('.', '').isdigit()]
+        expected = ['5.9', '0', '18.5', '123.4'] if n == 15 else ['5.9', '0', '19', '123']
         check(f'{n} minute labels preserve zero and gaps',
               [s for _, s in digits] == expected + ['11'] * (n - 5))
         filled = [tile for tile, value in zip(tiles[-n:], values) if value is not None]
@@ -48,17 +50,17 @@ def check_minute_tiles():
               all(tile.contains(point) for tile, (point, _) in zip(filled, digits)))
     for slot in (0, 29, 30, 59, 1):
         QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[slot].center().toPoint())
-        check(f'click minute {slot} in two-row chart', chart._selected == (-1 if slot == 1 else slot))
+        check(f'click minute {slot} in two-row chart', chart._selected == slot)
     chart.setWindow(60)
     chart.setData([None, 0, 5.9])
     QTest.mouseClick(chart, Qt.MouseButton.LeftButton, pos=tiles[-1].center().toPoint())
     painted.clear()
     with patch('widgets.trend_chart.QPainter', TilePainter):
         chart.grab()
-    check('last minute detail keeps one decimal', chart._selected == 2 and
+    check('last minute detail keeps one decimal', chart._selected == 59 and
           any(' · 5.9 ' in label for _, label in painted))
     QTest.keyClick(chart, Qt.Key.Key_Left)
-    check('select zero even with leading empty tiles', chart._selected == 1)
+    check('select zero even with leading empty tiles', chart._selected == 58)
     chart.deleteLater()
 
 def check_minute_colors():
@@ -68,11 +70,11 @@ def check_minute_colors():
                    for weight, c in zip((.2126, .7152, .0722), channels))
 
     chart = TrendChart()
-    chart.resize(808, 72)
-    values = [0, 3.6, 6.3, 12.1, 16, 22, None]
+    chart.resize(1080, 72)
+    values = [0, 3.6, 6.3, 12.1, 15, 20, None]
     chart.setData(values)
     mode = 'dark' if ui.T.DARK else 'light'
-    text = luma(QColor(ui.T.C_TEXT))
+    expected = ['#a63e53', '#f17065', '#f7a248', '#a0d86e', '#65cb91', '#4bb9af']
     rows = []
     for window in (15, 30, 60):
         chart.setWindow(window)
@@ -83,15 +85,41 @@ def check_minute_colors():
                for r in chart._tiles()[-len(values):]]
         rows.append([c.name() for c in row])
         check(f'{mode} {window} minute distinct rates, zero and gap', len(set(rows[-1])) == len(values))
-        check(f'{mode} {window} minute low rates stay distinguishable',
-              row[2].green() - row[1].green() >= 7 and row[3].green() - row[1].green() >= 18)
-        check(f'{mode} {window} minute digit contrast',
-              all((max(text, bg) + .05) / (min(text, bg) + .05) >= 4.5
-                  for bg in map(luma, row[:-1])))
+        check(f'{mode} {window} minute fills match the shared samples', rows[-1][:-1] == expected)
+        check(f'{mode} {window} separate coral, orange and green',
+              row[2].green() - row[1].green() >= 45 and row[2].red() - row[3].red() >= 80)
     check(f'{mode} colour independent of window size', rows[0] == rows[1] == rows[2])
+    # Both full and partial history bubbles should match the minute cells.
+    history = TimeBubbleChart()
+    history.resize(840, 320)
+    start = datetime(2026, 1, 1)
+    history.set_data([
+        dict(start=start + timedelta(days=i), end=start + timedelta(days=i+1),
+             average=v, minutes=180, partial=bool(i % 2))
+        for i, v in enumerate(values[:-1])
+    ], 'day')
+    history.grab()  # Lay out the scroll area's viewport without opening a window.
+    canvas = history.canvas
+    pixels = canvas.grab().toImage()
+    ratio = pixels.devicePixelRatio()
+    fills = [pixels.pixelColor(round(p.x()*ratio), round(p.y()*ratio)).name()
+             for _, p, _ in canvas._hits]
+    check(f'{mode} history bubbles match the minute cells', fills == expected)
+    history.set_data([dict(start=start, end=start + timedelta(days=1),
+                           average=1/30, minutes=30, total=1)], 'day')
+    history._show_detail(0)
+    check(f'{mode} positive history below half a tenth', '<0.1' in history.detail.text())
+    history.deleteLater()
     stops = _scale(0, 100).stops()
-    check(f'{mode} legend matches chart', len(stops) == 6 and
-          all(_color(position * 22) == color for position, color in stops))
+    check(f'{mode} legend matches chart', len(stops) == 11 and
+          all(_color(position * 20) == color for position, color in stops))
+    check(f'{mode} ink saturates at 20', _color(27.4) == _color(20) != _color(19))
+    contrasts = []
+    for tenth in range(201):
+        value = tenth / 10
+        fg, bg = luma(_rate_text(value)), luma(_color(value))
+        contrasts.append((max(fg, bg)+.05)/(min(fg, bg)+.05))
+    check(f'{mode} digit contrast across 201 rates', min(contrasts) >= 4.5)
     chart.deleteLater()
 
 def check_digit_positions(lang):
@@ -148,6 +176,19 @@ try:
     check('10 blinks in 30 valid seconds ring equals 20', metrics.rate == 20)
     check('10 blinks in 30 valid seconds tile equals 20', screen.trend._data == [20])
     check('10 blinks in 30 valid seconds summary equals 20', screen._frequency_value.text() == '20.0')
+    w._on_stats(dict(base, minute_history=[10, 8, 2, 0], minute_valid_seconds=[30, 60, 29.9, 30]))
+    check('weighted mean includes a real zero but ignores short observations',
+          screen._frequency_value.text() == '9.0' and screen.trend._data == [20, 8, None, 0])
+    for blinks, expected_mean in ((1, '<0.1'), (0, '0.0')):
+        w._on_stats(dict(base, minute_history=[blinks] + [0]*29, minute_valid_seconds=[60]*30))
+        check(f'30 min {blinks} blinks mean', screen._frequency_value.text() == expected_mean)
+    rest = dict(base, eye_state='resting', display_eye_state='resting', resting=True,
+                eye_open=False, alert_level=-1, no_blink=0, reminder_elapsed=0)
+    for micro in (False, True):
+        w._on_stats(dict(rest, rolling_rate=12.1, rolling_valid_seconds=30, microbreak_active=micro))
+        check(f'rest keeps the observed rate during microbreak={micro}', metrics.rate == 12.1)
+        w._on_stats(dict(rest, rolling_rate=None, rolling_valid_seconds=29.9, microbreak_active=micro))
+        check(f'rest clears expired rate during microbreak={micro}', metrics._display_rate is None)
     w._on_stats(base);app.processEvents()
     check('uncapped rolling value',metrics.rate==45)
     check('arc stays on fixed scale above 40 with exact value',metrics._ring_scale==40 and metrics.rate==45)
@@ -502,20 +543,13 @@ try:
         app.sendEvent(screen.trend,QHelpEvent(QEvent.Type.ToolTip,newest,screen.trend.mapToGlobal(newest)))
         check('rhythm hover has no popup',not popup.called and not QToolTip.isVisible())
         QTest.mouseClick(screen.trend,Qt.MouseButton.LeftButton,pos=newest)
-        check('exact minute remains available inline',screen.trend._selected==1 and not popup.called)
+        check('exact minute remains available inline',
+              screen.trend._selected == screen.trend.windowMinutes()-1 and not popup.called)
         c=TimeBubbleChart();c.show();app.processEvents()
         app.sendEvent(c.legend,QHelpEvent(QEvent.Type.ToolTip,QPoint(20,20),c.legend.mapToGlobal(QPoint(20,20))))
         check('statistics legend has no hover popup',not popup.called and not QToolTip.isVisible())
         c.close();c.deleteLater()
-    # Daylight and dark charts deliberately use different high-frequency inks.
-    def check_high_ink():
-        check_minute_colors()
-        ink = _color(22, 16)
-        if ui.T.DARK:
-            check('warm high colour', ink.name() == '#8fc6ac' and ink.saturationF() < .30)
-        else:
-            check('shared high colour softened', ink.name() == COLOR_HIGH.lower() and ink.saturationF() < .20)
-    check_high_ink()
+    check_minute_colors()
     w._on_nav('settings')
     settings=w.settings
     settings._show_tab(2)
@@ -566,7 +600,7 @@ try:
         check(mode+' is exclusive',config.THEME_MODE==mode and
               all(btn.isChecked()==(key==mode) for key,btn in settings._appearance_buttons.items()))
         check(mode+' preserves tab and camera',settings._tab_stack.currentIndex()==1 and w._camera_state=='running')
-        check_high_ink()
+        check_minute_colors()
 finally:
     w.close();w.deleteLater()
     QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)

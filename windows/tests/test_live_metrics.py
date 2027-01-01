@@ -132,6 +132,30 @@ class LiveMetricsTests(unittest.TestCase):
 
 
 class ObservedBlinkTests(unittest.TestCase):
+    def test_valid_time_boundary_matches_rolling_and_saved_minutes(self):
+        # Crossing a power of two changes the precision of monotonic timestamps.
+        for start in (0., 131061.11, 262140.33):
+            for tracked in (29.999, 30., 30.001):
+                with self.subTest(start=start, tracked=tracked):
+                    w = ObservedBlinkWindows(start)
+                    for frame in range(600):
+                        w.sample(start + frame / 20, 'open', frame > 0 and frame % 60 == 0)
+                    live = w.sample(start + tracked, 'open', True)
+                    final = w.sample(start + 60, 'absent', False)
+                    minute, = final['completed']
+                    self.assertEqual(minute.blinks, 10)
+                    self.assertAlmostEqual(minute.valid_seconds, tracked, places=8)
+                    for sample in (live, final):
+                        self.assertAlmostEqual(sample['valid_seconds'], tracked, places=8)
+                        self.assertEqual(sample['rate'], frequency(minute.blinks, minute.valid_seconds))
+                        if tracked < 30:
+                            self.assertIsNone(sample['rate'])
+                        elif tracked == 30:
+                            self.assertEqual(sample['rate'], 20.)
+                        else:
+                            self.assertLess(sample['rate'], 20.)
+                    self.assertIsNone(w.sample(start + 60.01, 'absent', False)['rate'])
+
     def test_short_closures_preserve_observation_time_and_use_confirmed_events(self):
         class State(str, Enum):
             OPEN = 'open'

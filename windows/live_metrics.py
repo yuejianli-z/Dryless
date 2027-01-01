@@ -10,6 +10,14 @@ MIN_VALID_SECONDS = 30.0
 MAX_SAMPLE_GAP = 1.0
 
 
+def _measured_seconds(seconds):
+    # Subtracting monotonic timestamps can put an exact 30 s just below the
+    # cutoff. Correct only that boundary, before live and saved values diverge.
+    if abs(seconds - MIN_VALID_SECONDS) <= 1e-8:
+        return MIN_VALID_SECONDS
+    return min(WINDOW_SECONDS, seconds)
+
+
 def frequency(blinks, valid_seconds):
     return blinks * 60.0 / valid_seconds if valid_seconds >= MIN_VALID_SECONDS else None
 
@@ -70,7 +78,7 @@ class _WindowAccumulator:
         completed = []
         while self.next_minute < current:
             count, exposure = self.buckets.pop(self.next_minute, [0, 0.0])
-            completed.append(Minute(self.next_minute, count, min(60., exposure)))
+            completed.append(Minute(self.next_minute, count, _measured_seconds(exposure)))
             self.next_minute += 1
         return self._snapshot(now, completed)
 
@@ -82,9 +90,10 @@ class _WindowAccumulator:
             self.spans.popleft()
         if len(self.spans) == 1:
             begin, end = self.spans[0]
-            exposure = min(60., end - max(begin, cutoff))
+            exposure = end - max(begin, cutoff)
         else:
-            exposure = min(60., sum(end-max(begin, cutoff) for begin, end in self.spans))
+            exposure = sum(end-max(begin, cutoff) for begin, end in self.spans)
+        exposure = _measured_seconds(exposure)
         return {
             'rate': frequency(len(self.events), exposure),
             'valid_seconds': exposure,

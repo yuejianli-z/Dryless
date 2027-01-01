@@ -19,7 +19,7 @@ from stats_data import aggregate_periods, choose_grain
 from widgets import Card
 from widgets.selection_popup import StyledComboBox, StyledDateEdit
 from widgets.soft_icon import SoftIcon
-from widgets.time_bubble_chart import TimeBubbleChart
+from widgets.time_bubble_chart import TimeBubbleChart, rate_label
 
 
 def _tr(zh, en):
@@ -612,7 +612,7 @@ class StatsScreen(QWidget):
             (_tr("总眨眼", "Total blinks"), f"{total:,}" if minutes else "—", _tr("当前日期范围", "In this date range")),
             (_tr("记录时长", "Recorded time"), _duration(minutes), _tr("按有效检测时长计算", "Based on tracked time")),
             (_tr("记录天数", "Recorded days"), str(recorded_days), _tr(f"范围共 {day_count:,} 天", f"Of {day_count:,} calendar {day_unit}")),
-            (_tr("记录平均频率", "Recorded average"), f"{mean:.1f}" if mean is not None else "—", _tr("次 / 记录分钟", "Blinks / saved minute")),
+            (_tr("记录平均频率", "Recorded average"), rate_label(mean) if mean is not None else "—", _tr("次 / 记录分钟", "Blinks / saved minute")),
         ]
         for metric, content in zip(self._metrics, contents):
             metric.set_content(content[0], "—" if self._load_error else content[1], content[2])

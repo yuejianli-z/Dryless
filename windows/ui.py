@@ -36,6 +36,7 @@ from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
 from person_presence import PresenceTracker
 from blink_motion import EyeState, MonitorStatus, OpenEyeClock
+from camera_access import FRAME_TIMEOUT
 from live_metrics import ObservedBlinkWindows
 from stats_data import local_bucket_start
 import history_store
@@ -121,6 +122,15 @@ class DetectorWorker(QThread):
         super().__init__(parent)
         self._running = False
         self._stop_requested = threading.Event()
+        # The QThread object and its timer live on the GUI thread. Only run()
+        # touches the native camera, including release after a blocked read.
+        self._read_lock = threading.Lock()
+        self._pending_read = self._silenced_read = None
+        self._read_watchdog = QTimer(self)
+        self._read_watchdog.setInterval(100)
+        self._read_watchdog.timeout.connect(self._check_read)
+        self.started.connect(self._read_watchdog.start)
+        self.finished.connect(self._read_watchdog.stop)
         self._paused = False
         self._sound_enabled = config.SOUND_ENABLED
         self._detector = None
@@ -249,6 +259,46 @@ class DetectorWorker(QThread):
             if not enabled:
                 self._alert.stop()
 
+    def _read_frame(self, cap, deadline, *, opening=False):
+        with self._read_lock:
+            self._pending_read = (deadline, opening)
+        try:
+            if self._stop_requested.is_set() or time.monotonic() >= deadline:
+                return False, None
+            ok, frame = cap.read()
+            # A queued GUI timeout might not have run when a blocked call
+            # finally returns. Never revive that stream with its stale frame.
+            if time.monotonic() >= deadline:
+                return False, None
+            return ok, frame
+        finally:
+            with self._read_lock:
+                self._pending_read = None
+
+    def _check_read(self):
+        # Never time out a slow inference or a deliberate detection stride.
+        # OpenEyeClock and ObservedBlinkWindows discard the gap on return.
+        with self._read_lock:
+            pending = self._pending_read
+            if pending is None or self._stop_requested.is_set():
+                return
+            deadline, opening = pending
+            now = time.monotonic()
+            if now <= deadline - FRAME_TIMEOUT + OpenEyeClock.MAX_SPAN:
+                return
+            if self._silenced_read is not pending:
+                self._silenced_read = pending
+                if self._alert:
+                    self._alert.stop()
+            if now < deadline:
+                return
+            # The driver may still own the native call. Fence off its late
+            # result now, and leave Retry disabled until the worker finishes.
+            self._stop_requested.set()
+        from camera_access import access_denied
+        reason = "camera:no-frame" if opening else "camera:disconnected"
+        self.errorReported.emit("camera:denied" if access_denied() else reason)
+
     def run(self):
         cap = None
         windows = None
@@ -267,7 +317,8 @@ class DetectorWorker(QThread):
                 limit_opencv_threads()
                 def connect():
                     return open_capture(cv2, config.CAMERA_INDEX, config.CAMERA_WIDTH,
-                                        config.CAMERA_HEIGHT, self._stop_requested, interfaces)
+                                        config.CAMERA_HEIGHT, self._stop_requested, interfaces,
+                                        read_frame=self._read_frame)
                 # Probe virtual sources before paying the model startup cost
                 # on machines with no physical capture interface.
                 if interfaces is False:
@@ -311,31 +362,35 @@ class DetectorWorker(QThread):
             last_event = None
             minute_counts = minute_exposure = ()
             frame_count = 0
-            read_failures = 0
+            last_frame_at = started
+            read_deadline = None
 
             while self._running and not self._stop_requested.is_set() and not self.isInterruptionRequested():
                 if first_frame is not None:
                     ok, frame, first_frame = True, first_frame, None
                 else:
+                    # A worker busy processing the previous image was not
+                    # waiting for the camera. Once reads begin, consecutive
+                    # failures (including a final blocked read) share one deadline.
+                    if read_deadline is None:
+                        now = time.monotonic()
+                        since = now if now - last_frame_at > OpenEyeClock.MAX_SPAN else last_frame_at
+                        read_deadline = since + FRAME_TIMEOUT
                     try:
-                        ok, frame = cap.read()
+                        ok, frame = self._read_frame(cap, read_deadline)
                     except (cv2.error, OSError):
                         ok, frame = False, None
                 if self._stop_requested.is_set():
                     break
                 missing = not ok or frame is None or not frame.size or frame.ndim != 3 or frame.shape[2] != 3
-                if missing:
-                    read_failures += 1
-                    if read_failures >= 90:
-                        self.errorReported.emit("camera:denied" if access_denied() else "camera:disconnected")
-                        break
-                else:
-                    read_failures = 0
+                sample_time = time.monotonic()
+                if not missing:
+                    last_frame_at = sample_time
+                    read_deadline = None
                     frame_count += 1
                     if frame_count == 1:
                         self.captureReady.emit()
 
-                sample_time = time.monotonic()
                 interval = max(1, config.PROCESS_EVERY_N_FRAMES)
                 generation = self._preview_generation
                 visible = self._preview_enabled
@@ -413,7 +468,12 @@ class DetectorWorker(QThread):
                         "minute_valid_seconds": minute_exposure,
                     })
                 if missing:
-                    self.msleep(30)
+                    remaining = read_deadline - time.monotonic()
+                    if remaining <= 0:
+                        if not self._stop_requested.is_set():
+                            self.errorReported.emit("camera:denied" if access_denied() else "camera:disconnected")
+                        break
+                    self._stop_requested.wait(min(.03, remaining))
 
         except Exception as error:
             if not self._stop_requested.is_set():
