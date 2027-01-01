@@ -13,6 +13,7 @@ python -B tools/installer/build_msi.py
 - 双击 MSI 后使用系统基本进度界面，按当前用户安装。桌面和开始菜单均创建快捷方式。安装结束不会自动打开摄像头或启动应用。
 - 预览版安装到 `%LOCALAPPDATA%\Programs\Dryless Preview`，正式版安装到 `%LOCALAPPDATA%\Programs\Dryless`。产品、升级通道、快捷方式和应用标识分开。便携版不会被移除。
 - 更新或卸载前，从托盘退出对应版本。运行同通道的新版 MSI 可覆盖旧版，已装更高版本时会阻止降级。该机制不检查网络更新。
+- 登录自启默认关闭，仅在用户确认后写入当前用户的启动目录。升级保留已启用的启动项，卸载正式版时仅清理安装版的专用启动快捷方式。便携版的启动项由应用设置控制。
 - 从 Windows 设置中的“应用 → 已安装的应用”选择对应产品卸载。安装包按清单移除文件和快捷方式，只清理空目录。预览配置和历史在 `~/.dryless-preview`，正式版在 `~/.dryless-redesign`，两者均保留。
 - MSI 版本号只能用三个数字。正式版遵循 `主版本.次版本.修订号`，预览版第三段取 `修订号 × 1000 + 预览序号`。例如 `0.3.0-preview.6` 在系统安装列表中显示为 `Dryless Preview 0.3.6`。见 [Windows Installer 的 ProductVersion 规则](https://learn.microsoft.com/en-us/windows/win32/msi/productversion) 和 [Upgrade 表](https://learn.microsoft.com/en-us/windows/win32/msi/upgrade-table)。
 

@@ -56,7 +56,7 @@ try:
     for page in ('stats','settings'):
      window._on_nav(page)
      if page=='settings':
-      for index in range(3):
+      for index in range(len(window.settings._tabs)):
        window.settings._tabs[index].click();shot(f'{lang}-{width}-settings-{index}',width,height)
      else:
       for key in ('30','year','custom'):

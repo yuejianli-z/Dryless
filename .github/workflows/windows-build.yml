@@ -41,6 +41,8 @@ jobs:
         run: python tools/qa_eye_diagnostics.py
       - name: Offline update UI regression
         run: python tools/qa_update_ui.py
+      - name: Check privacy controls with an isolated profile and no network
+        run: python tools/qa_privacy.py
       - name: Build standalone executable and portable directory
         run: python build.py
       - name: Build MSI and verify its database and embedded files

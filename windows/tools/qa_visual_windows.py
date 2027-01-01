@@ -96,6 +96,10 @@ def controls(window, section):
         if section == "settings0":
             items.update(wait=s._wait, interval=s._interval, play=s._preview_button,
                          **{"sound-" + k: v for k, v in s._theme_buttons.items()})
+        elif section == "settings3":
+            p = s.preferences
+            items.update(p.switches, clear=p.clear, **{f"retention-{i}": b for i, b in enumerate(p.days)},
+                         **{f"camera-{i}": b for i, b in enumerate(p.camera)})
         elif section == "settings1":
             for name, group in (("resolution", s._res_buttons), ("lang", s._lang_buttons),
                                 ("appearance", s._appearance_buttons)):
@@ -218,6 +222,8 @@ def run(app, fixture, report):
                 available -= widget.iconSize().width() + 4
             if isinstance(widget, QComboBox):
                 available -= 16  # reserve room for the disclosure arrow
+            if isinstance(widget, QPushButton):
+                label = label.replace("&&", "&")
             needed = widget.fontMetrics().horizontalAdvance(label)
             if needed > available + 1:
                 clipped.append([label, needed, available])
@@ -300,7 +306,7 @@ def run(app, fixture, report):
                     w._on_nav("stats")
                     capture("stats")
                     w._on_nav("settings")
-                    for i in range(3):
+                    for i in (0, 1, 3, 2):
                         w.settings._show_tab(i)
                         capture(f"settings{i}")
                     w.settings._min_closed.setValue(60)

@@ -77,6 +77,8 @@ class UpdateRow(QWidget):
         self.retranslate()
 
     def _activate(self):
+        if config.OFFLINE_MODE:
+            return
         if self.release:
             if not QDesktopServices.openUrl(QUrl(self.release.url)):
                 self._state = 'browser_error'
@@ -85,6 +87,8 @@ class UpdateRow(QWidget):
         self.retranslate()
 
     def _receive(self, result):
+        if config.OFFLINE_MODE:
+            return
         if result.status == 'available':
             self.release = result
             self._state = 'available'
@@ -114,7 +118,11 @@ class UpdateRow(QWidget):
         self.title.setText(_copy('软件更新', 'Software updates'))
         self.skip.setText(_copy('跳过此版本', 'Skip this version'))
         self.skip.setVisible(bool(self.release))
-        self.action.setEnabled(self._state != 'busy')
+        self.action.setEnabled(not config.OFFLINE_MODE and self._state != 'busy')
+        self._auto.setEnabled(not config.OFFLINE_MODE)
+        previous = self._auto.blockSignals(True)
+        self._auto.setChecked(not config.OFFLINE_MODE and self.checker.enabled)
+        self._auto.blockSignals(previous)
         self.action.setText(_copy('查看新版', 'View release') if self.release else (
             _copy('正在检查…', 'Checking…') if self._state == 'busy' else _copy('检查更新', 'Check for updates')))
         idle = (_copy('试用版仅手动检查 GitHub 正式版。', 'Preview builds check GitHub only on request.')
@@ -132,4 +140,5 @@ class UpdateRow(QWidget):
         if self.release:
             self.title.setText(_copy('发现新版本', 'New release') + '  v' + self.release.version)
             idle = _copy('将在浏览器打开 GitHub。', 'Opens GitHub in your browser.')
-        self.detail.setText(status.get(self._state, idle))
+        self.detail.setText(_copy('离线模式已开启，更新检查已暂停。', 'Offline mode pauses update checks.')
+                            if config.OFFLINE_MODE else status.get(self._state, idle))

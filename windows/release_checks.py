@@ -230,6 +230,21 @@ def run(app, output, camera=False):
             window.settings._closure_modes[0].click()
             check("closure-auto-restore", not config.MIN_CLOSED_FRAMES and not config.MIN_CLOSED_MS)
             check("star-sidebar", window.sidebar._star_prompt is not None)
+            preferences = window.settings.preferences
+            window.settings._show_tab(3)
+            check("login-opt-in", not preferences.switches["login"].isEnabled()
+                  and not config.AUTOSTART_ASKED and not config.CAMERA_ENABLED_ON_START)
+            preferences.switches["OFFLINE_MODE"].click()
+            check("offline-blocks-updates", config.OFFLINE_MODE
+                  and not window.settings.updates.checker.check(manual=True)
+                  and not window.settings.updates.action.isEnabled())
+            check("offline-blocks-links", not window.sidebar._project_button.isEnabled()
+                  and not window.settings._project_link.isEnabled()
+                  and not window.settings._feedback_link.isEnabled())
+            preferences.switches["OFFLINE_MODE"].click()
+            check("exit-offline-restores-controls", not config.OFFLINE_MODE
+                  and window.settings.updates.action.isEnabled())
+            window.settings._show_tab(0)
             stamp = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)
             day = stamp.date()
             for i, (blinks, valid) in enumerate(((10, 30.), (0, 0.))):

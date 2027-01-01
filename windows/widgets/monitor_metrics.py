@@ -309,7 +309,7 @@ class MonitorMetrics(QWidget):
                 self._field_widths[key] = metrics.horizontalAdvance('00.0')
             right = cx + self._field_widths[key] / 2
             left = cx - half/2
-            number = f'{value:04.1f}'
+            number = f'{value:.1f}'
             text(QRectF(left, value_y, right-left, 42), number, numeral, T.C_TEXT, 500,
                  Qt.AlignmentFlag.AlignRight)
 

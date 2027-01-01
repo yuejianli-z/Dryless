@@ -137,6 +137,7 @@ class MonitorScreen(QWidget):
         self._preview_visible = True
         self._sound_enabled = bool(config.SOUND_ENABLED)
         self._camera_state = "off"
+        self.camera_preference_failed = False
         self._last_state = None
         self._side_view = False
         self._center_since = None
@@ -366,6 +367,11 @@ class MonitorScreen(QWidget):
         self._history_key = None
         self.trend.setData([])
         self._refresh_trend_caption()
+
+    def clear_camera_warning(self):
+        if self.camera_preference_failed:
+            self.camera_preference_failed = False
+            self._render_state()
 
     def setCameraState(self, state):
         self._camera_state = state
@@ -603,8 +609,14 @@ class MonitorScreen(QWidget):
             body = self._error_message(self._error or "camera")
         elif self._camera_state == "off":
             status_key, status = "off", _tr("摄像头已关闭", "Camera is off")
-            body = (_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.")
-                    if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
+            if self.camera_preference_failed:
+                body = _tr("关闭状态未能保存，下次启动可能自动开启摄像头。",
+                           "Could not save this choice. The camera may start next time.")
+            elif not config.SAVE_HISTORY:
+                body = _tr("可开启摄像头实时监测，不保存历史。", "Start live tracking without saving history.")
+            else:
+                body = (_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.")
+                        if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
         elif self._camera_state == "starting" or self._last_state is None:
             status_key, status = "waiting", _tr("正在连接摄像头", "Connecting camera")
             body = _tr("检测就绪后开始记录眨眼。", "Blink recording starts when detection is ready.")
@@ -648,8 +660,14 @@ class MonitorScreen(QWidget):
         else:
             status_key = "detected"
             status = _tr("侧视监测中", "Side-view monitoring") if self._side_view else _tr("监测中", "Monitoring")
-            body = (self._error_message(self._alert_error, audio=True) if self._alert_error else
-                    _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active."))
+            if self._alert_error:
+                body = self._error_message(self._alert_error, audio=True)
+            elif self.camera_preference_failed:
+                body = _tr("摄像头已开启，启动偏好未能保存。", "Camera on. Could not save your startup preference.")
+            elif not config.SAVE_HISTORY:
+                body = _tr("正在实时监测，不保存历史。", "Live tracking. History saving is off.")
+            else:
+                body = _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active.")
 
         changed = getattr(self, "_status_key", None) != status_key or self._status_lbl.text() != status
         self._status_key = status_key

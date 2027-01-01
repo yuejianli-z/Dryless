@@ -200,6 +200,7 @@ class StatsScreen(QWidget):
         self._pending = None
         self._import_error = False
         self._write_error = False
+        self._maintenance_error = False
         self._loaded.connect(self._apply_summary, Qt.ConnectionType.QueuedConnection)
         self._points = []
         self._history = []
@@ -207,6 +208,7 @@ class StatsScreen(QWidget):
         self._load_error = False
         self._export_busy = False
         self._export_message = None
+        self._export_generation = 0
         self._export_cancelled = threading.Event()
         self._exported.connect(self._apply_export, Qt.ConnectionType.QueuedConnection)
         QCoreApplication.instance().aboutToQuit.connect(self._export_cancelled.set)
@@ -493,6 +495,22 @@ class StatsScreen(QWidget):
             self._range, self._grain, self._year, self._start, self._end = self._history.pop()
             self._refresh()
 
+    def history_changed(self):
+        """Forget cached totals and invalidate queued UI callbacks before reloading."""
+        self._export_generation += 1
+        self._export_message = None
+        self._export_busy = False
+        self._history.clear()
+        self._days = {}
+        self._earliest = None
+        self._skipped = 0
+        self._load_error = self._write_error = self._import_error = False
+        self._range, self._grain = "30", "auto"
+        self._year = date.today().year
+        self._resolve_range()
+        self._render()
+        self._refresh()
+
     def _refresh(self):
         self._resolve_range()
         self._sync_controls()
@@ -566,6 +584,11 @@ class StatsScreen(QWidget):
         self._back_button.setVisible(bool(self._history))
         self._back_button.setText(_tr("← 返回", "← Back"))
 
+    def report_maintenance(self, failed):
+        if self._maintenance_error != failed:
+            self._maintenance_error = failed
+            self._render()
+
     def report_write_error(self):
         # A later successful read does not recover a lost minute.
         if not self._write_error:
@@ -617,6 +640,10 @@ class StatsScreen(QWidget):
         self._empty.setVisible(not has_points or self._load_error)
         self._empty_title.setText(_tr("这段时间还没有记录", "No records in this period"))
         self._empty_description.setText(_tr("试试其他日期范围，或使用 Dryless 开始积累记录。", "Try another date range, or use Dryless to start recording."))
+        if not config.SAVE_HISTORY:
+            self._empty_description.setText(_tr(
+                "当前只显示实时统计。你可以在设置中开启“保存眨眼历史”。",
+                "Only live statistics are updated. You can turn on Save blink history in Settings."))
         if self._load_error:
             self._empty_title.setText(_tr("暂时无法读取记录", "History could not be read"))
             self._empty_description.setText(_tr("历史文件暂时无法读取或解析，原文件未修改。", "The history file could not be read or parsed. It was not changed."))
@@ -634,6 +661,11 @@ class StatsScreen(QWidget):
             "频率 = 总眨眼 ÷ 有效记录分钟。面积表示累计记录时长。",
             "Frequency = total blinks ÷ tracked minutes. Area shows recorded time."))
         messages = []
+        if self._maintenance_error:
+            messages.append(_tr("本机历史可能未完整清理，请检查文件权限。",
+                                "History cleanup incomplete. Check file permissions."))
+        if not config.SAVE_HISTORY:
+            messages.append(_tr("已关闭历史保存，仅显示之前保存的记录。", "Saving is off. Only previously saved records appear here."))
         if self._write_error:
             messages.append(_tr("部分记录未能保存，请检查可用空间或文件权限。",
                                 "Some records could not be saved. Check disk space or file permissions."))
@@ -724,13 +756,14 @@ class StatsScreen(QWidget):
             return
         # The native dialog can run a nested event loop, including chart refreshes.
         start, end = self._start, self._end
+        generation = self._export_generation
         self._export_busy = True
         self._export_button.setEnabled(False)
         try:
             target, _ = QFileDialog.getSaveFileName(
                 self, _tr("导出分钟记录", "Export minute records"), f"dryless-minutes-{start}-{end}.csv",
                 _tr("CSV 文件 (*.csv)", "CSV files (*.csv)"))
-            if cancelled.is_set():
+            if cancelled.is_set() or generation != self._export_generation:
                 return
             if not target:
                 self._export_busy = False
@@ -748,21 +781,21 @@ class StatsScreen(QWidget):
         def finished(future):
             if not cancelled.is_set():
                 try:
-                    self._exported.emit(future, (start, end, os.path.basename(target)))
+                    self._exported.emit(future, (generation, start, end, os.path.basename(target)))
                 except RuntimeError:
                     pass  # The page was deleted after the job finished.
 
         job.add_done_callback(finished)
 
     def _apply_export(self, future, details):
-        if self._export_cancelled.is_set():
+        generation, start, end, filename = details
+        if self._export_cancelled.is_set() or generation != self._export_generation:
             return
         try:
             count = future.result()
         except Exception as error:
             self._export_failed(error)
             return
-        start, end, filename = details
         suffix = f" · {start} — {end} · {filename}"
         self._export_busy = False
         self._export_message = (f"已导出 {count:,} 条分钟记录" + suffix,

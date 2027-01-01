@@ -150,14 +150,15 @@ try:
             with patch('widgets.monitor_metrics.QPainter', LabelPainter):
                 metrics.grab()
             return labels
-        check('timer and rate display one decimal', capture(1.29)==['00.1','45.0'])
+        check('zero keeps a single integer digit', capture(1.19)[0]=='0.0')
+        check('timer and rate display one decimal', capture(1.29)==['0.1','45.0'])
         now.return_value=1.30
         reading(1.30,.11,rolling_rate=None)
         reading(1.30,.11,rolling_rate=20.)
         now.return_value=1.79
         reading(1.79,.60,rolling_rate=21.)
         check('live data stays exact while ring text is held for half a second',
-              metrics.rate==21 and capture(1.79)==['00.6','20.0']
+              metrics.rate==21 and capture(1.79)==['0.6','20.0']
               and '20.0 /min' in metrics.accessibleDescription())
         now.return_value=1.80
         reading(1.80,.61,rolling_rate=22.)
@@ -166,14 +167,14 @@ try:
               and metrics._ring_clock.isActive() and metrics._ring_clock.interval()==50)
         check('ring moves smoothly, text only shows actual readings',
               metrics._arc_value(1.80)==20 and 20<metrics._arc_value(1.90)<22
-              and metrics._arc_value(2.)==22 and capture(1.90)==['00.7','22.0'])
+              and metrics._arc_value(2.)==22 and capture(1.90)==['0.7','22.0'])
         now.return_value=2.
         metrics._tick_ring()
         check('ring stops at target', not metrics._ring_clock.isActive())
         reading(2.,.81,rolling_rate=None)
         check('missing data clears immediately',metrics._display_rate is None)
         reading(2.,.81,rolling_rate=0.)
-        check('zero rate appears immediately after a gap',metrics._display_rate==0.)
+        check('zero rate appears immediately after a gap',metrics._display_rate==0. and capture(2.)[-1]=='0.0')
         for fps in (15,24,30,60):
             start=2.
             now.return_value=start
@@ -191,8 +192,8 @@ try:
             check(f'{fps} Hz samples keep the progress clock monotonic',
                   all(.009 < b-a < .025 for a,b in zip(samples,samples[1:])))
             check(f'{fps} Hz input shows all ten tenths once in order',
-                  list(dict.fromkeys(f'{v:04.1f}' for v in samples))==
-                  [f'{i/10:04.1f}' for i in range(11)])
+                  list(dict.fromkeys(f'{v:.1f}' for v in samples))==
+                  [f'{i/10:.1f}' for i in range(11)])
         now.return_value=2.8
         reading(2.8,1.)
         now.return_value=2.85

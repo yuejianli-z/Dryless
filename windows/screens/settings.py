@@ -251,6 +251,8 @@ class _Switch(QCheckBox):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
+        if not self.isEnabled():
+            painter.setOpacity(.45)
         painter.setBrush(QColor(T.BRAND if self.isChecked() else T.CONTROL_BORDER))
         painter.drawRoundedRect(QRectF(0, 3, 40, 20), 10, 10)
         painter.setBrush(QColor(T.SWITCH_KNOB if self.isChecked() or not T.DARK else T.C_TEXT))
@@ -268,6 +270,10 @@ class SettingsScreen(QWidget):
     soundToggled = pyqtSignal(bool)
     languageChanged = pyqtSignal()
     themeChanged = pyqtSignal(str)
+    cameraPolicySaved = pyqtSignal()
+    historyChanged = pyqtSignal()
+    maintenanceFailed = pyqtSignal(bool)
+    offlineChanged = pyqtSignal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -304,10 +310,11 @@ class SettingsScreen(QWidget):
         self._tabs = []
         self._tab_stack = QStackedWidget()
         self._tab_stack.setStyleSheet("QStackedWidget{background:transparent;border:none;}")
-        for index, (zh, en) in enumerate((("提醒", "Reminders"), ("通用", "General"), ("高级检测", "Advanced detection"))):
+        for index, (zh, en) in enumerate((("提醒", "Reminders"), ("通用", "General"), ("高级检测", "Advanced detection"),
+                                          ("启动与隐私", "Startup && privacy"))):
             button = self._button(checkable=True)
             button.setFixedHeight(36)
-            button.setIcon(icon(("bell", "camera", "settings")[index], size=16))
+            button.setIcon(icon(("bell", "camera", "settings", "shield")[index], size=16))
             button.setIconSize(QSize(16, 16))
             self._bind(button, zh, en, fixed_width=False)
             button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -449,8 +456,8 @@ class SettingsScreen(QWidget):
         self._bind(privacy_title, "只在本机处理", "Processed on this device")
         privacy.addWidget(privacy_title)
         privacy_note = _label(size=T.TYPE_CAPTION, color=T.C_TEXT2, wrap=True)
-        self._bind(privacy_note, "摄像头画面用于实时检测。历史记录保存眨眼数据，不保存视频。",
-                   "Camera frames are used for live detection. History stores blink data, not video.")
+        self._bind(privacy_note, "摄像头画面仅用于实时检测。可在“启动与隐私”中管理历史记录。",
+                   "Video stays on this device. Manage history in Startup & privacy.")
         privacy.addWidget(privacy_note)
         device_layout.addLayout(privacy)
         self._divider(device_layout)
@@ -542,6 +549,11 @@ class SettingsScreen(QWidget):
                           "平时每隔多少帧检测一次，数值越小检测越密", "Lower values check more camera frames for blinks", self._frames)
         advanced_layout.addStretch(1)
         self._tab_stack.addWidget(self._advanced_body)
+        from screens.preferences import PreferencesPage
+        self.preferences = PreferencesPage(self)
+        self._tab_stack.addWidget(self.preferences)
+        self.offlineChanged.connect(self._sync_network)
+        self._sync_network(config.OFFLINE_MODE)
 
         # Connect only after restoring values: opening settings never rewrites them.
         self._wait.valueChanged.connect(self._on_wait)
@@ -555,10 +567,22 @@ class SettingsScreen(QWidget):
         self._show_tab(0)
         self.retranslate()
 
+    def maybe_offer_autostart(self, window):
+        self.preferences.offer_login(window)
+
+    def _sync_network(self, offline):
+        self._project_link.setEnabled(not offline)
+        self._feedback_link.setEnabled(not offline)
+        self._link_error.clear()
+        self.updates.checker.network_policy_changed()
+        self.updates.retranslate()
+
     def _show_tab(self, index):
         if index != 0:
             self._stop_preview()
         self._tab_stack.setCurrentIndex(index)
+        if index == 3:
+            self.preferences.sync()
         self._advanced_open = index == 2
         for tab_index, button in enumerate(self._tabs):
             blocked = button.blockSignals(True)
@@ -933,6 +957,7 @@ class SettingsScreen(QWidget):
         self.updates.retranslate()
         for widget, zh, en in self._copy:
             widget.setText(_tr(zh, en))
+        self.preferences.retranslate()
         self._wait.setSuffix(_tr(" 秒", " s"))
         self._interval.setSuffix(_tr(" 秒", " s"))
         self._min_closed.setSuffix(_tr(" 毫秒", " ms"))

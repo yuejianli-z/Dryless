@@ -151,6 +151,53 @@ class ExportScreenTests(unittest.TestCase):
             self.assertEqual([row["date"] for row in csv.DictReader(stream)],
                              [page._start.isoformat(), page._end.isoformat()])
 
+    def test_clear_discards_stale_summary_and_open_dialog(self):
+        page = self.page
+        stale, resume = threading.Event(), threading.Event()
+        read = self.hs.read_summary
+
+        def delayed(*args):
+            snapshot = read(*args)
+            stale.set()
+            if not resume.wait(4):
+                raise TimeoutError("Snapshot was not released")
+            return snapshot
+
+        def choose(*args):
+            page.update_stats()
+            self.assertTrue(stale.wait(2))
+            self.hs.clear_history_async()
+            page.history_changed()
+            self.assertFalse(page._days)
+            self.assertFalse(page._export_button.isEnabled())
+            resume.set()
+            return str(self.target), ""
+
+        with patch.object(QFileDialog, "getSaveFileName", side_effect=choose), \
+                patch.object(self.hs, "read_summary", delayed), patch.object(self.hs, "export_csv_async") as start:
+            try:
+                page._export_csv()
+                self.until(lambda: page._pending is None)
+                start.assert_not_called()
+            finally:
+                resume.set()
+        self.assertFalse(page._days)
+        self.assertFalse(page._export_busy)
+        self.assertFalse(page._export_button.isEnabled())
+        self.assertTrue(all(row["total"] is None for row in page._chart._points))
+
+    def test_saving_off_explains_existing_records_and_no_new_records(self):
+        with patch.object(self.ui.config, "SAVE_HISTORY", False):
+            self.hs.apply_policy_async().result(timeout=3)
+            self.page.history_changed()
+            self.until(lambda: self.page._pending is None)
+            self.assertTrue(self.page._export_button.isEnabled())
+            self.assertIn("Saving is off", self.page._status.text())
+            self.ui.config.LANGUAGE = "zh"
+            self.page.retranslate()
+            self.assertIn("已关闭历史保存", self.page._status.text())
+        self.hs.apply_policy_async().result(timeout=3)
+
     def test_cancel_failure_and_retry(self):
         page = self.page
         self.target.write_bytes(b"original")
