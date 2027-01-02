@@ -20,6 +20,7 @@ import config
 import ui
 from main import GLOBAL_QSS
 from update_check import UpdateResult, UpdateChecker
+from version import VERSION
 
 app = QApplication([])
 app.setStyle('Fusion')
@@ -56,15 +57,17 @@ w._on_nav('settings')
 w.settings._show_tab(1)
 row = w.settings.updates
 nav = w.sidebar._buttons['settings']
-url = 'https://github.com/yuejianli-z/Dryless/releases/tag/v0.3.1'
-available = UpdateResult('available', True, '0.3.1', url)
+series, revision = VERSION.split('-')[0].rsplit('.', 1)
+v1, v2, v3, v4 = [f'{series}.{int(revision)+i}' for i in range(1, 5)]
+url = f'https://github.com/yuejianli-z/Dryless/releases/tag/v{v1}'
+available = UpdateResult('available', True, v1, url)
 try:
     if row.checker.preview:
         check('No preview polling', not row.checker.check() and not row._auto.isVisible())
     else:
         check('Automatic checks enabled by default', row.checker.enabled and
               row._auto.isVisible() and row._auto.isChecked())
-    with patch('update_check._fetch_release', return_value=metadata('0.3.1', 'exe')) as http, patch(
+    with patch('update_check._fetch_release', return_value=metadata(v1, 'exe')) as http, patch(
                'widgets.update_row.QDesktopServices.openUrl',return_value=True) as browser:
         row.action.click()
         check('One request', not row.action.isEnabled() and browser.call_count==0)
@@ -89,7 +92,7 @@ try:
                 check(key+' image', w.grab().save(str(out/(key+'-update.png'))))
         row.skip.click()
         check('Dismiss badge',not nav._has_update and not row.skip.isVisible() and row.action.isEnabled())
-        http.return_value = metadata('0.3.2')
+        http.return_value = metadata(v2)
         row.action.click()
         wait_for_check()
         check('No package has no link', not nav._has_update and not row.release and
@@ -102,12 +105,12 @@ try:
             check(language + ' no package', row.detail.text() == expected)
             check(language + ' no package fits', row.detail.fontMetrics().horizontalAdvance(expected)
                   <= row.detail.width())
-        http.return_value = metadata('0.3.2', 'msi')
+        http.return_value = metadata(v2, 'msi')
         row.action.click()
         wait_for_check()
-        check('MSI retry restores badge', nav._has_update and row.release.version == '0.3.2')
+        check('MSI retry restores badge', nav._has_update and row.release.version == v2)
         if not row.checker.preview:
-            for version, extension in [('0.3.3', 'exe'), ('0.3.4', None)]:
+            for version, extension in [(v3, 'exe'), (v4, None)]:
                 http.return_value = metadata(version, extension)
                 with patch('update_check.time.time', return_value=row.checker._last + 86400):
                     check('Next daily check ' + version, row.checker.check())

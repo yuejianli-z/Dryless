@@ -2,6 +2,7 @@
 import csv
 from datetime import date, datetime, timedelta
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -203,6 +204,25 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertEqual(points[0]["total"], 10)
         self.assertEqual(points[0]["minutes"], 1)
         self.assertEqual(points[0]["missing"], 2)
+
+    def test_exposure_boundary_legacy_import_and_new_writes(self):
+        lower, upper = 30. - 1e-8, 30. + 1e-8
+        below, above = math.nextafter(lower, -math.inf), math.nextafter(upper, math.inf)
+        legacy = [(3, lower), (0, upper), (None, lower), (7, below), (1, above)]
+        invalid = [(8, 61), (9, -1), (True, lower), (None, 30), (-1, lower)]
+        rows = [{"blinks": b, "valid_seconds": s} for b, s in legacy + invalid]
+        self.source.write_text(json.dumps({"days": {self.day.isoformat(): rows}}), encoding="utf-8")
+        days, _, skipped, warning = self.hs.read_summary(self.day, self.day)
+        self.assertEqual((skipped, warning), (len(invalid), False))
+        expected = [(3, 30.), (0, 30.), (None, lower), (None, below), (1, above)]
+        self.assertEqual([row[4:6] for row in self.rows()], expected)
+        points, _ = aggregate_periods(days, self.day, self.day, "day")
+        self.assertEqual((points[0]["missing"], points[0]["total"]), (2, 4))
+        self.assertAlmostEqual(points[0]["minutes"], (60 + above) / 60, places=12)
+        for index, (count, seconds) in enumerate(legacy):
+            if count is not None:
+                self.save(count, index + 2, seconds).result()
+        self.assertEqual([row[4:6] for row in self.rows()[len(legacy):]], expected[:2] + expected[3:])
 
 
 if __name__ == "__main__":

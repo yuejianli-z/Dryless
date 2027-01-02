@@ -20,13 +20,18 @@ public struct GitHubRelease: Decodable {
         return numbers.count == 3 ? numbers : nil
     }
 
+    public static func isStableBuild(bundleID: String?, version: String?, build: String?) -> Bool {
+        guard bundleID == "com.yuejianli.dryless.mac", let version, version == build else { return false }
+        return Self.version(version) != nil
+    }
+
     public static func delay(now: TimeInterval, lastAttempt: TimeInterval) -> TimeInterval {
         guard lastAttempt > 0 else { return 0 }
         return min(86_400, max(0, 86_400 - (now - lastAttempt)))
     }
 
-    public static func canCheck(stable: Bool, automatic: Bool, demo: Bool, manual: Bool) -> Bool {
-        !demo && (manual || (stable && automatic))
+    public static func canCheck(stable: Bool, automatic: Bool, demo: Bool, manual: Bool, offline: Bool = false) -> Bool {
+        stable && !offline && !demo && (manual || automatic)
     }
 
     public static func validatedVersion(_ data: Data) throws -> String {
@@ -44,11 +49,12 @@ public struct GitHubRelease: Decodable {
     }
 
     public static func availability(_ data: Data, localVersion: String, stable: Bool) throws -> Availability {
+        guard stable else { return .current }
         let number = try validatedVersion(data)
         guard let local = version(localVersion), let remote = version(number) else {
             throw URLError(.badServerResponse)
         }
-        guard local.lexicographicallyPrecedes(remote) || (remote == local && !stable) else {
+        guard local.lexicographicallyPrecedes(remote) else {
             return .current
         }
 

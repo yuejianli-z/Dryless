@@ -199,5 +199,5 @@ if window:
  window.deleteLater()
 QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
 app.processEvents()
-print(json.dumps(report,ensure_ascii=False))
+print(json.dumps(report))
 sys.exit(1 if report.get('error') or any(not c['pass'] for c in report['checks']) else 0)

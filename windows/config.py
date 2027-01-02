@@ -47,6 +47,15 @@ SOUND_ENABLED = True
 SOUND_THEME = "blip"
 SHOW_PREVIEW_ON_START = True
 CAMERA_ENABLED_ON_START = False
+START_MINIMIZED = True
+CLOSE_TO_TRAY = True
+PAUSE_ON_LOCK = True
+RESUME_ON_UNLOCK = True
+AUTOSTART_ASKED = False
+REMEMBER_CAMERA = True
+SAVE_HISTORY = True
+HISTORY_RETENTION_DAYS = 0
+OFFLINE_MODE = False
 PREVIEW_WINDOW_NAME = "Dryless - Press Q to hide"
 
 LANGUAGE = "en"
@@ -67,6 +76,15 @@ _PERSIST_KEYS = {
     "SOUND_THEME": str,
     "SHOW_PREVIEW_ON_START": bool,
     "CAMERA_ENABLED_ON_START": bool,
+    "START_MINIMIZED": bool,
+    "CLOSE_TO_TRAY": bool,
+    "PAUSE_ON_LOCK": bool,
+    "RESUME_ON_UNLOCK": bool,
+    "AUTOSTART_ASKED": bool,
+    "REMEMBER_CAMERA": bool,
+    "SAVE_HISTORY": bool,
+    "HISTORY_RETENTION_DAYS": int,
+    "OFFLINE_MODE": bool,
 }
 
 
@@ -85,8 +103,18 @@ def load_config():
             data["THEME_MODE"] = "dark"
         module = sys.modules[__name__]
         for key, cast in _PERSIST_KEYS.items():
-            if key in data:
-                setattr(module, key, cast(data[key]))
+            if key not in data:
+                continue
+            value = data[key]
+            # A damaged value must never turn on the camera or authorize deletion.
+            if cast is bool and type(value) is not bool:
+                continue
+            if key == "HISTORY_RETENTION_DAYS" and (type(value) is not int or value not in (0, 30, 90)):
+                continue
+            try:
+                setattr(module, key, cast(value))
+            except (ValueError, TypeError, OverflowError):
+                continue
     except Exception as e:
         print(f"[config] Failed to load config, using defaults: {e}")
 
@@ -105,8 +133,10 @@ def save_config():
         with open(pending, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(pending, _CONFIG_FILE)
+        return True
     except Exception as e:
         print(f"[config] Failed to save config: {e}")
+        return False
 
 
 load_config()

@@ -11,11 +11,13 @@ Dryless 在本机内存中分析摄像头画面，不保存或上传照片和视
 - Windows 使用 `~/.dryless-redesign/`，首次使用时可从旧目录 `~/.blink_reminder/` 导入数据。
 - macOS 使用 `~/Library/Application Support/Dryless/`，更新偏好保存在系统偏好设置中。
 
+历史记录默认永久保留。你可以改为只保留含今天在内的 30 天或 90 天，也可以停止保存新记录。停存后实时监测仍然可用。清空历史或缩短保留期前，应用会请你确认。已经导出的 CSV 文件不受影响。
+
 ### 联网与更新
 
 从 0.3.0 起，正式版可通过 [GitHub 的最新正式版接口](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest) 检查更新。GitHub 会收到请求和来源 IP 地址。Dryless 不会随请求发送摄像头画面、眨眼记录或个人设置。
 
-你可以在设置中关闭自动检查，也可以手动检查或跳过某一版本。
+在 0.3.1 中，启用自动检查后，正式版每 24 小时最多自动检查一次，窗口隐藏时也适用。你可以在设置中关闭自动检查，或开启离线模式以停用所有更新检查和外部链接。
 
 提示更新前，Dryless 会核对正式版标签、项目地址和适用于当前平台的安装包信息。只有点击后才会打开发布页。检查过程不会下载安装包、验证安装包签名或运行安装程序。
 
@@ -38,11 +40,13 @@ Dryless stores settings and minute-by-minute blink statistics locally by default
 - Windows uses `~/.dryless-redesign/` and can import data from the older `~/.blink_reminder/` folder on first use.
 - macOS uses `~/Library/Application Support/Dryless/` and stores update preferences in system preferences.
 
+History is kept indefinitely by default. You can keep the last 30 or 90 calendar days, including today, or stop saving new records. Live monitoring still works when saving is off. Dryless asks for confirmation before clearing history or shortening the retention period. Exported CSV files are unaffected.
+
 ### Network access and updates
 
 Since 0.3.0, stable builds can check for updates through [GitHub’s latest release endpoint](https://api.github.com/repos/yuejianli-z/Dryless/releases/latest). GitHub receives the request and your source IP address. Dryless sends no camera frames, blink history or settings with the request.
 
-In Settings, you can disable automatic checks, check manually or skip a version.
+In 0.3.1, stable builds check automatically at most once every 24 hours when enabled, even when the window is hidden. Turn off automatic checks in Settings or enable offline mode to disable all update checks and external links.
 
 Before prompting, Dryless checks the stable release tag, project URL and package information for your platform. The release page opens only when you click. The update check does not download an installer, verify its signature or run it.
 

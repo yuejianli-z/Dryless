@@ -10,6 +10,9 @@ if "--self-test" in sys.argv or "--camera-smoke" in sys.argv:
 from PyQt6.QtGui import QIcon, QAction
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 import config
+import history_store
+from lifecycle import SingleInstance, register_session
+from startup import LOGIN_ARGUMENT
 from version import PREVIEW
 from ui import DrylessApp, fnt, load_bundled_fonts
 from widgets.selection_popup import build_menu
@@ -41,17 +44,12 @@ def create_tray(app, window, icon):
     import theme as T
     tray = QSystemTrayIcon(icon, window)
     menu = build_menu(window)
-    actions = {key: QAction(menu) for key in ('show', 'camera', 'pause', 'sound', 'quit')}
+    actions = {key: QAction(menu) for key in ('status', 'show', 'camera', 'pause', 'sound', 'quit')}
     tray._actions = actions
+    actions['status'].setEnabled(False)
     actions['pause'].setCheckable(True)
     actions['sound'].setCheckable(True)
-    def show_window():
-        if window.isMinimized():
-            window.showNormal()
-        else:
-            window.show()
-        window.raise_()
-        window.activateWindow()
+    show_window = window.show_window
     def refresh(*_args):
         zh = config.LANGUAGE == 'zh'
         state = window._camera_state
@@ -61,10 +59,19 @@ def create_tray(app, window, icon):
             return
         tray._last_signature = signature
         active = state in ('running', 'starting')
+        status = window.monitor._status_lbl.text()
+        if state == "off" and window.monitor.camera_preference_failed:
+            status = ("摄像头已关闭 · 启动偏好未保存" if zh else "Camera off · Could not save startup choice")
+            if not window.isVisible():
+                tray.showMessage("Dryless", window.monitor._message_body.text(), tray.icon())
+        if state == 'running' and window._paused:
+            status = '提醒已暂停 · 仍在监测' if zh else 'Reminders paused · Monitoring continues'
         labels = {
+            'status': (status, status),
             'show': ('打开 Dryless', 'Open Dryless'),
             'camera': ('关闭摄像头', 'Stop camera') if active else ('开启摄像头', 'Start camera'),
-            'pause': ('恢复提醒', 'Resume reminders') if window._paused else ('暂停提醒', 'Pause reminders'),
+            'pause': ('恢复提醒', 'Resume reminders') if window._paused else (
+                '暂停提醒（继续监测）', 'Pause reminders (keep monitoring)'),
             'sound': ('声音提醒', 'Reminder sounds'),
             'quit': ('退出', 'Quit'),
         }
@@ -96,6 +103,8 @@ def create_tray(app, window, icon):
     actions['pause'].triggered.connect(lambda: window.setPaused(not window._paused))
     actions['sound'].triggered.connect(window._on_sound)
     actions['quit'].triggered.connect(window.requestQuit)
+    menu.addAction(actions['status'])
+    menu.addSeparator()
     for key in ('show', 'camera', 'pause', 'sound'):
         menu.addAction(actions[key])
     menu.addSeparator(); menu.addAction(actions['quit'])
@@ -137,15 +146,35 @@ def main():
         if index + 1 >= len(sys.argv):
             return 2
         return run(app, sys.argv[index + 1], camera=(flag == "--camera-smoke"))
-    window = DrylessApp()
+    login = LOGIN_ARGUMENT in sys.argv and "--stats" not in sys.argv
+    instance = SingleInstance(login)
+    if not instance.primary:
+        return 0
+    app.aboutToQuit.connect(instance.close)
     from PyQt6.QtCore import QTimer
+    from datetime import date
+    window = DrylessApp()
+    instance.listen(window, window.show_window)
+    register_session(window)
+    policy_day = date.today()
+    preferences = window.settings.preferences
+    preferences.maintain_history()
+    def check_day():
+        nonlocal policy_day
+        today = date.today()
+        if not window._closing and policy_day != today:
+            policy_day = today
+            preferences.maintain_history(refresh=True)
+    day_timer = QTimer(window)
+    day_timer.timeout.connect(check_day)
+    day_timer.start(60_000)
     updates = window.settings.updates.checker
     app.aboutToQuit.connect(updates.shutdown)
     if not updates.preview:
         # Keep network work out of the launch path. The checker enforces the
         # daily limit, including after a restart or waking from sleep.
         def check_release():
-            if not window._closing and not updates.busy:
+            if not config.OFFLINE_MODE and not window._closing and not updates.busy:
                 updates.check(manual=False)
         QTimer.singleShot(12000, check_release)
         update_timer = QTimer(window)
@@ -157,7 +186,8 @@ def main():
         window._tray_resident = True
         app.setQuitOnLastWindowClosed(False)
         app.aboutToQuit.connect(tray.hide)
-    window.show()
+    if not (login and config.START_MINIMIZED and window._tray_resident):
+        window.show()
     if "--stats" in sys.argv:
         window._on_nav("stats")
     return app.exec()

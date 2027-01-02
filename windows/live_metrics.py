@@ -8,9 +8,18 @@ from blink_motion import OpenEyeClock
 WINDOW_SECONDS = 60.0
 MIN_VALID_SECONDS = 30.0
 MAX_SAMPLE_GAP = 1.0
+_LOWER = MIN_VALID_SECONDS - 1e-8
+_UPPER = MIN_VALID_SECONDS + 1e-8
+
+
+def normalized_exposure(seconds):
+    # Compare the endpoints directly: subtracting 30 first can round the
+    # distance at either endpoint to slightly more than 1e-8.
+    return MIN_VALID_SECONDS if _LOWER <= seconds <= _UPPER else seconds
 
 
 def frequency(blinks, valid_seconds):
+    valid_seconds = normalized_exposure(valid_seconds)
     return blinks * 60.0 / valid_seconds if valid_seconds >= MIN_VALID_SECONDS else None
 
 
@@ -70,7 +79,8 @@ class _WindowAccumulator:
         completed = []
         while self.next_minute < current:
             count, exposure = self.buckets.pop(self.next_minute, [0, 0.0])
-            completed.append(Minute(self.next_minute, count, min(60., exposure)))
+            seconds = normalized_exposure(min(WINDOW_SECONDS, exposure))
+            completed.append(Minute(self.next_minute, count, seconds))
             self.next_minute += 1
         return self._snapshot(now, completed)
 
@@ -82,9 +92,10 @@ class _WindowAccumulator:
             self.spans.popleft()
         if len(self.spans) == 1:
             begin, end = self.spans[0]
-            exposure = min(60., end - max(begin, cutoff))
+            exposure = end - max(begin, cutoff)
         else:
-            exposure = min(60., sum(end-max(begin, cutoff) for begin, end in self.spans))
+            exposure = sum(end-max(begin, cutoff) for begin, end in self.spans)
+        exposure = normalized_exposure(min(WINDOW_SECONDS, exposure))
         return {
             'rate': frequency(len(self.events), exposure),
             'valid_seconds': exposure,

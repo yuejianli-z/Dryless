@@ -14,6 +14,11 @@ from PyQt6.QtCore import QObject, QTimer, Qt, pyqtSignal, pyqtSlot
 from version import VERSION
 
 
+def _offline():
+    import config
+    return config.OFFLINE_MODE
+
+
 _API_HOST = "api.github.com"
 _API_PATH = "/repos/yuejianli-z/Dryless/releases/latest"
 _RELEASE_PREFIX = "https://github.com/yuejianli-z/Dryless/releases/tag/v"
@@ -81,7 +86,7 @@ def _fetch_release(cancelled, deadline):
     # proxy credentials or a GitHub login. The request is identical on all PCs.
     from http.client import HTTPSConnection
 
-    if cancelled.is_set() or time.monotonic() >= deadline:
+    if cancelled.is_set() or _offline() or time.monotonic() >= deadline:
         raise TimeoutError
     conn = HTTPSConnection(_API_HOST, timeout=_TIMEOUT)
     try:
@@ -97,7 +102,7 @@ def _fetch_release(cancelled, deadline):
                 raise ValueError("Invalid release size")
             data = bytearray()
             while True:
-                if cancelled.is_set() or time.monotonic() >= deadline:
+                if cancelled.is_set() or _offline() or time.monotonic() >= deadline:
                     raise TimeoutError
                 chunk = response.read1(min(16384, _MAX_BYTES + 1 - len(data)))
                 if not chunk:
@@ -214,7 +219,7 @@ class UpdateChecker(QObject):
         return self._save(self.enabled, version, self._last)
 
     def check(self, manual=False):
-        if self._stopped:
+        if self._stopped or _offline():
             return False
         if self.busy:
             # A click during a scheduled check takes over that request. There
@@ -262,6 +267,11 @@ class UpdateChecker(QObject):
             self.finished.emit(result)
         elif self.enabled and result.status != "error":
             # A valid reply can supersede an older badge even without a new offer.
+            self.clearAvailable.emit()
+
+    def network_policy_changed(self):
+        if _offline():
+            self._cancel()
             self.clearAvailable.emit()
 
     def _cancel(self):

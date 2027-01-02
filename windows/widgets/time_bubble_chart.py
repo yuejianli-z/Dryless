@@ -6,7 +6,9 @@ area is proportional to recorded minutes, including minutes with zero blinks.
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from datetime import timedelta
+from functools import lru_cache
 
 from PyQt6.QtCore import QEvent, Qt, QPointF, QRectF, QSize, pyqtSignal
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
@@ -16,12 +18,21 @@ import config
 import theme as T
 
 
-# The arc, minute strip, historical points and both keys share one scale.
-COLOR_LOW = "#B87761"
-COLOR_MID = "#A88E60"
-COLOR_HIGH = "#738E88"
-# Muted terracotta, sand and sage stay separate against the warm card.
-_DARK_RANGE = ("#E39581", "#E1C49A", "#8FC6AC")
+def rate_label(value):
+    """Never display a positive average as zero at one decimal place."""
+    return '<0.1' if 0 < value < .1 else f'{value:.1f}'
+
+
+# Shared by the minute strip, rate ring and history. Only the ink saturates
+# at 20. The rate, ring length, chart axis and reminders are independent.
+_STOPS = (
+    (0, "#A63E53"), (1, "#D66772"), (3, "#EE686B"), (4.5, "#F57D5D"),
+    (6, "#F79C48"), (7.5, "#F8BA49"), (9, "#F6D45C"), (11, "#D2DD5D"),
+    (12, "#A2D86D"), (15, "#65CB91"), (20, "#4BB9AF"),
+)
+_RATES = tuple(rate for rate, _ in _STOPS)
+_RGB = tuple(QColor(hex_color).getRgb()[:3] for _, hex_color in _STOPS)
+_COLOR_LIMIT = _RATES[-1]
 
 
 def _font(size=12):
@@ -35,18 +46,24 @@ def _blend(a, b, amount):
         (a.red(), a.green(), a.blue()), (b.red(), b.green(), b.blue()))))
 
 
-def _color(value, reference):
-    # A fixed midpoint keeps the same rate comparable across time windows.
-    offset = float(value) - reference
-    strength = min(1., abs(offset) / 6.)
-    low, mid, high = _DARK_RANGE if T.DARK else (COLOR_LOW, COLOR_MID, COLOR_HIGH)
-    return _blend(mid, low if offset < 0 else high, strength)
+@lru_cache(maxsize=512)
+def _rate_rgb(value):
+    rate = max(0., min(float(value), _COLOR_LIMIT))
+    i = bisect_left(_RATES, rate)
+    if rate == _RATES[i]:
+        return _RGB[i]
+    fraction = (rate - _RATES[i-1]) / (_RATES[i] - _RATES[i-1])
+    return tuple(int(a + (b-a) * fraction + .5) for a, b in zip(_RGB[i-1], _RGB[i]))
 
 
-def _scale(start, end, reference=16.):
+def _color(value):
+    return QColor(*_rate_rgb(value))
+
+
+def _scale(start, end):
     gradient = QLinearGradient(start, 0, end, 0)
-    for offset in (-6, 0, 6):
-        gradient.setColorAt(.5 + offset / 12, _color(reference + offset, reference))
+    for rate in _RATES:
+        gradient.setColorAt(rate / _COLOR_LIMIT, _color(rate))
     return gradient
 
 
@@ -223,8 +240,9 @@ class TimeBubbleChart(QWidget):
             self.detail.setText(self._period_label(row) + "   ·   " + reason)
             self.detail.setAccessibleName(self.detail.text())
             return
+        rate = rate_label(row['average'])
         first = [self._period_label(row),
-                 self._tr(f"平均 {row['average']:.1f} 次/分", f"Average {row['average']:.1f}/min"),
+                 self._tr(f"平均 {rate} 次/分", f"Average {rate}/min"),
                  self._tr("记录 ", "Recorded ") + self._duration(row['minutes'])]
         second = []
         if row.get('total') is not None:
@@ -364,28 +382,26 @@ class _BubbleCanvas(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(center, radius, radius)
                 continue
-            color = _color(row["average"], c._reference)
-            # An opaque fill masks the connector. A slight tonal edge keeps
-            # small circles distinct from the tinted reference band.
-            fill = _blend(color, T.C_CARD, .09 if T.DARK else .13) if not active else color
+            color = _color(row["average"])
+            # Keep the fill identical to the key. Only the outline conveys
+            # partial coverage and selection.
             partial = row.get("partial")
-            edge = _blend(color, T.C_TEXT, .10)
-            # Partial periods need a visible dashed edge against the fill.
-            if partial:
-                fill = _blend(color, T.C_CARD, .54 if not active else .38)
+            edge = QColor(T.C_TEXT2) if partial else _blend(color, T.C_TEXT, .10)
             pen = QPen(QColor(T.C_TEXT) if active else edge, 1.6 if active else 1.25 if partial else 1)
             if partial:
                 pen.setDashPattern([3, 2])
             p.setPen(pen)
-            p.setBrush(fill)
+            p.setBrush(color)
             p.drawEllipse(center, radius, radius)
             if active:
                 p.setPen(QPen(_blend(color, T.C_CARD, .38), 1))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(center, max(6, radius) + 4, max(6, radius) + 4)
         if c._mean is not None:
-            label = c._tr(f"本期记录平均 {c._mean:.1f}", f"Recorded average {c._mean:.1f}")
-            label_width = max(p.fontMetrics().horizontalAdvance(text) for text in (f"本期记录平均 {c._mean:.1f}", f"Recorded average {c._mean:.1f}")) + 16
+            rate = rate_label(c._mean)
+            labels = (f"本期记录平均 {rate}", f"Recorded average {rate}")
+            label = c._tr(*labels)
+            label_width = max(p.fontMetrics().horizontalAdvance(text) for text in labels) + 16
             plot = QRectF(left, top, width, height)
             visible_plot = plot.intersected(QRectF(self.visibleRegion().boundingRect()))
             if visible_plot.isEmpty():
@@ -503,17 +519,17 @@ class _BubbleLegend(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setFont(_font(12 if T.DARK and self.width() >= 740 else 11))
         width = min(235, self.width() * .32)
-        gradient = _scale(0, width, c._reference)
+        gradient = _scale(0, width)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(gradient)
         p.drawRoundedRect(QRectF(0, 11, width, 6), 3, 3)
         p.setPen(QColor(T.C_TEXT2))
         p.drawText(QRectF(0, 20, width * .43, 18), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                   c._tr(f"≤{c._reference-6:g} · 低频", f"≤{c._reference-6:g} · Lower"))
+                   c._tr("0 · 低频", "0 · Lower"))
         p.drawText(QRectF(width / 3, 20, width / 3, 18), Qt.AlignmentFlag.AlignCenter,
-                   f"{c._reference:g}")
+                   f"{_COLOR_LIMIT / 2:g}")
         p.drawText(QRectF(width * .57, 20, width * .43, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                   c._tr(f"≥{c._reference+6:g} · 高频", f"≥{c._reference+6:g} · Higher"))
+                   c._tr(f"{_COLOR_LIMIT}+ · 高频", f"{_COLOR_LIMIT}+ · Higher"))
         title = c._tr("面积＝记录时长", "Area = recorded time")
         labels = []
         for value in c._legend_values:

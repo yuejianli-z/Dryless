@@ -96,6 +96,16 @@ def _glyph(p, name):
         svg = (base / 'assets/icons/github-mark.svg').read_bytes()
         svg = svg.replace(b'<svg ', f'<svg fill="{T.TOOL_GLYPH}" '.encode('ascii'))
         QSvgRenderer(svg).render(p, QRectF(1, 1, 18, 18))
+    elif name == 'shield':
+        path = QPainterPath()
+        path.moveTo(10, 2)
+        path.quadTo(13, 4, 17, 5)
+        path.cubicTo(17, 12, 16, 15, 10, 18)
+        path.cubicTo(4, 15, 3, 12, 3, 5)
+        path.quadTo(7, 4, 10, 2)
+        p.drawPath(path)
+        p.drawLine(7, 10, 9, 12)
+        p.drawLine(9, 12, 13, 8)
     elif name == 'feedback':
         path = QPainterPath();path.moveTo(4, 3);path.lineTo(16, 3)
         path.quadTo(18, 3, 18, 5);path.lineTo(18, 13);path.quadTo(18, 15, 16, 15)

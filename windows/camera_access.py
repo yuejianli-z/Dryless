@@ -4,6 +4,9 @@ import time
 from uuid import UUID
 
 
+FRAME_TIMEOUT = 3.0
+
+
 class CameraUnavailable(Exception):
     """Stable codes are translated in the presentation layer, including after a language switch."""
 
@@ -51,7 +54,7 @@ def access_denied():
     return False
 
 
-def open_capture(cv, index, width, height, stopping, interfaces):
+def open_capture(cv, index, width, height, stopping, interfaces, *, read_frame=None):
     """Require a first BGR frame. Release each failed attempt before trying another backend."""
     # Keep Windows' normal preference. A driver can open via MSMF but never
     # supply a frame, in which case CAP_ANY alone does not reach DirectShow.
@@ -71,9 +74,9 @@ def open_capture(cv, index, width, height, stopping, interfaces):
                 return None, None
             cap.set(cv.CAP_PROP_FRAME_WIDTH, width)
             cap.set(cv.CAP_PROP_FRAME_HEIGHT, height)
-            until = time.monotonic() + 2.7
+            until = time.monotonic() + FRAME_TIMEOUT
             while not stopping.is_set():
-                ok, frame = cap.read()
+                ok, frame = read_frame(cap, until, opening=True) if read_frame else cap.read()
                 if ok and frame is not None and frame.size and frame.ndim == 3 and frame.shape[2] == 3:
                     if stopping.is_set():
                         return None, None

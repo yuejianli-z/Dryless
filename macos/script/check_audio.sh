@@ -15,7 +15,7 @@ cp -R "$B/DrylessMac_DrylessMac.bundle" "$T/"
 swiftc -parse-as-library -I "$B/Modules" -I "$B/CMediaPipe.build" \
   "$B"/DrylessCore.build/*.swift.o "$B"/CMediaPipe.build/Tracker.c.o \
   "$M"/Models/*.swift "$M"/Stores/AppController.swift \
-  "$M"/Services/{CameraService,FaceGeometry,FrameAnalyzer,IntelEyes,VisionBlinkDetector}.swift \
+  "$M"/Services/{CameraService,FaceGeometry,FrameAnalyzer,IntelEyes,VisionBlinkDetector,ReleaseCheck}.swift \
   "$M"/Support/{AppResources,BrandAssets,Formatters,L10n,ReadmeDemoFixture,StatusPresentation}.swift \
   "$T/AlertService.swift" Tests/AudioRegression/Check.swift -o "$T/check"
 "$T/check" "$@" muted &

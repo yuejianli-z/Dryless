@@ -80,7 +80,7 @@ public struct MinuteBlinkRecord: Sendable, Codable, Equatable, Identifiable {
     ) {
         self.bucketStart = bucketStart
         self.blinks = blinks.map { max(0, $0) }
-        self.validSeconds = validSeconds.map { max(0, min(60, $0)) }
+        self.validSeconds = validSeconds.map { LiveBlinkWindow.normalizedExposure(max(0, min(60, $0))) }
         self.sessionID = sessionID
         self.missingReason = missingReason
     }
@@ -106,7 +106,8 @@ public struct MinuteBlinkRecord: Sendable, Codable, Equatable, Identifiable {
             bucketStart = try container.decode(Date.self, forKey: .minuteStart)
         }
         blinks = try? container.decodeIfPresent(Int.self, forKey: .blinks)
-        validSeconds = try? container.decodeIfPresent(Double.self, forKey: .validSeconds)
+        validSeconds = (try? container.decodeIfPresent(Double.self, forKey: .validSeconds))
+            .map(LiveBlinkWindow.normalizedExposure)
         sessionID = try? container.decodeIfPresent(String.self, forKey: .sessionID)
         missingReason = try? container.decodeIfPresent(String.self, forKey: .missingReason)
     }

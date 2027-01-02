@@ -11,15 +11,26 @@ struct StatsView: View {
     @State private var endDate = Date()
     @State private var reloadTask: Task<Void, Never>?
     @State private var report: HistoryReport?
-    @State private var sessionWindow: SessionWindow = .automatic
 
     var body: some View {
         HiddenScrollerScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !controller.settingsStore.settings.saveHistory {
+                    Label(copy(zh: "历史保存已关闭，本次监测继续计数。",
+                               en: "History saving is off. Live counts continue."), systemImage: "eye")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if controller.cameraFree {
+                    Label(copy(zh: "模拟数据 · 每次启动重新生成，不读取个人历史。", en: "New sample data on every launch. Personal history is never read."), systemImage: "chart.bar")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 rangeControls
                 summaryGrid
                 trendPanel
-                detailGrid
+                BlinkRhythmPanel(records: controller.snapshot.recentMinutes, language: controller.language,
+                                 window: $controller.rhythmWindow)
+                alertSummary
             }
             .padding(16)
             .tint(BrandPalette.accent)
@@ -41,6 +52,7 @@ struct StatsView: View {
             reload()
         }
         .onChange(of: requestedGrain) { _, _ in reload() }
+        .onChange(of: controller.historyRevision) { _, _ in reload() }
         .onChange(of: startDate) { _, _ in if range == .custom { reload() } }
         .onChange(of: endDate) { _, _ in if range == .custom { reload() } }
         // The rolling history is capped at 60 records. Its count then stops changing.
@@ -54,7 +66,7 @@ struct StatsView: View {
 
     private var rangeControls: some View {
         AppCard(spacing: 12) {
-            HStack(spacing: 14) {
+            HStack(spacing: 8) {
                 Picker(copy(zh: "时间范围", en: "Range"), selection: $range) {
                     ForEach(StatsRange.allCases) { item in
                         Text(item.title(language: controller.language)).tag(item)
@@ -73,7 +85,7 @@ struct StatsView: View {
                 }
                 .frame(width: 150)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 Button {
                     guard let bounds = exportRange else { return }
@@ -104,7 +116,7 @@ struct StatsView: View {
             case nil:
                 EmptyView()
             }
-            if let error = controller.historyError {
+            if let error = controller.maintenanceError ?? controller.historyError {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundStyle(BrandPalette.danger)
@@ -121,7 +133,7 @@ struct StatsView: View {
             StatusTile(
                 title: copy(zh: "加权平均", en: "Weighted average"),
                 value: Formatters.optionalRate(summary.averageRate),
-                unit: "/min",
+                unit: copy(zh: "次/分", en: "/min"),
                 systemImage: "speedometer",
                 tint: BrandPalette.sage
             )
@@ -135,7 +147,7 @@ struct StatsView: View {
             )
             StatusTile(
                 title: copy(zh: "记录时长", en: "Recorded time"),
-                value: Formatters.rate(summary.durationMinutes),
+                value: Formatters.oneDecimal(summary.durationMinutes),
                 unit: copy(zh: "分钟", en: "min"),
                 systemImage: "clock",
                 tint: .primary
@@ -181,64 +193,35 @@ struct StatsView: View {
         }
     }
 
-    private var detailGrid: some View {
-        HStack(alignment: .top, spacing: 16) {
-            AppCard(spacing: 12, fillsHeight: true) {
-                HStack(alignment: .top, spacing: 12) {
-                    SectionHeader(
-                        title: copy(zh: "本次记录", en: "This session"),
-                        subtitle: copy(zh: "灰色表示缺测", en: "Gray means missing")
-                    )
-                    Spacer()
-                    Picker(copy(zh: "窗口", en: "Window"), selection: $sessionWindow) {
-                        ForEach(SessionWindow.allCases) { window in
-                            Text(window.title(language: controller.language)).tag(window)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 210)
-                }
-                MinuteStripChart(
-                    records: recentRecords,
-                    language: controller.language,
-                    slotCount: sessionWindow.count(for: controller.snapshot.recentMinutes.count)
-                )
-                .equatable()
-                .frame(height: 126)
-                HStack {
-                    Label(copy(zh: "有效 \(validRecentMinutes)", en: "Valid \(validRecentMinutes)"), systemImage: "checkmark.circle")
-                    Spacer()
-                    Label(copy(zh: "缺失 \(missingRecentMinutes)", en: "Missing \(missingRecentMinutes)"), systemImage: "minus.circle")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private var alertSummary: some View {
+        AppCard(spacing: 12) {
+            HStack {
+                SectionHeader(title: L10n.text("alerts_title", controller.language),
+                              subtitle: copy(zh: "静音时仍会记录触发事件", en: "Events are counted even when sound is muted"))
+                Spacer()
+                let recent = controller.snapshot.recentMinutes
+                let visible = recent.suffix(controller.rhythmWindow.count(for: recent.count))
+                let valid = visible.filter { MinuteStrip.rate(for: $0) != nil }.count
+                Text(copy(zh: "有效 \(valid) · 缺失 \(visible.count - valid) 分钟",
+                          en: "\(valid) valid · \(visible.count - valid) missing min"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 228)
-
-            AppCard(spacing: 12, fillsHeight: true) {
-                SectionHeader(
-                    title: L10n.text("alerts_title", controller.language),
-                    subtitle: copy(zh: "静音时仍会记录触发事件", en: "Events are counted even when sound is muted")
-                )
+            HStack(spacing: 12) {
                 ForEach(AlertLevel.allCases) { level in
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Image(systemName: level.systemImage)
                             .foregroundStyle(level == .strong ? BrandPalette.warning : .secondary)
-                            .frame(width: 20)
-                        Text(level.description(for: controller.language))
-                            .font(.subheadline)
-                        Spacer()
+                        Text(level.description(for: controller.language)).lineLimit(1)
+                        Spacer(minLength: 3)
                         Text("\(controller.alertCounts[level, default: 0])")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .fontWeight(.semibold).monospacedDigit()
                     }
+                    .font(.subheadline)
                     .padding(.horizontal, 11)
-                    .frame(height: 38)
-                    .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .background(Color.secondary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
                 }
             }
-            .frame(width: 330)
-            .frame(minHeight: 228)
         }
     }
 
@@ -253,18 +236,6 @@ struct StatsView: View {
             zh: "\(start) – \(end) · 有记录 \(recorded) 分钟 · 缺测 \(missing) 分钟",
             en: "\(start) – \(end) · \(recorded) recorded minutes · \(missing) missing"
         )
-    }
-
-    private var validRecentMinutes: Int {
-        recentRecords.filter { $0.blinks != nil }.count
-    }
-
-    private var missingRecentMinutes: Int {
-        recentRecords.filter { $0.blinks == nil }.count
-    }
-
-    private var recentRecords: [MinuteBlinkRecord] {
-        Array(controller.snapshot.recentMinutes.suffix(sessionWindow.count(for: controller.snapshot.recentMinutes.count)))
     }
 
     private func applyRange(_ range: StatsRange) {
@@ -352,36 +323,6 @@ private enum StatsRange: String, CaseIterable, Identifiable {
         case (.currentYear, .zh): return "今年"
         case (.all, .zh): return "全部"
         case (.custom, .zh): return "自定义"
-        }
-    }
-}
-
-enum SessionWindow: String, CaseIterable, Identifiable {
-    case automatic
-    case fifteen
-    case thirty
-    case sixty
-
-    var id: String { rawValue }
-
-    func count(for available: Int) -> Int {
-        switch self {
-        case .automatic:
-            if available <= 15 { return 15 }
-            if available <= 30 { return 30 }
-            return 60
-        case .fifteen: return 15
-        case .thirty: return 30
-        case .sixty: return 60
-        }
-    }
-
-    func title(language: AppLanguage) -> String {
-        switch self {
-        case .automatic: return language == .zh ? "自动" : "Auto"
-        case .fifteen: return "15"
-        case .thirty: return "30"
-        case .sixty: return "60"
         }
     }
 }

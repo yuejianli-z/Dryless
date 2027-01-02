@@ -2,27 +2,21 @@
 
 [简体中文](README.md) · English
 
-**Blink more, dry less.**
+**Blink reminders and short breaks for Windows and macOS.**
 
-Dryless uses your computer’s camera to track blinks on your device. It reminds you to blink when your eyes stay open too long and suggests a short break after 20 minutes at your desk. Review your blink history or export it to CSV.
+Dryless uses your camera to track blinks on your device. It reminds you to blink when you keep your eyes open for too long and suggests a short break after 20 minutes at your desk.
 
-## Download and install
+**[Download the latest release](https://github.com/yuejianli-z/Dryless/releases/latest)** · Choose the **MSI** for Windows or the **DMG** for an Apple silicon Mac. You need only one file. No Python installation or source archive is required.
 
-Choose one file for your computer. You can skip the source archives. Neither app requires Python.
-
-| System | Download 0.3.0 | Install or upgrade |
+| System | Download | Install or update |
 | --- | --- | --- |
-| Windows 10 / 11, x64 | **[Windows installer (MSI)](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-Windows-x64.msi)** | Quit Dryless from the system tray, then run the installer. |
-| macOS 14 or later, Apple silicon | **[Mac disk image (DMG)](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-macOS-arm64.dmg)** | Quit Dryless, open the disk image and drag the app into Applications. |
-| Windows 10 / 11, x64 | [Portable Windows app (EXE)](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/Dryless-0.3.0-Windows-x64.exe) | Download and run the file directly. |
+| Windows 10 or 11, x64 | **Installer** [.msi](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.1/Dryless-0.3.1-Windows-x64.msi) | Quit Dryless in the system tray, then run the installer. |
+| macOS 14 or later, Apple silicon | **Disk image** [.dmg](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.1/Dryless-0.3.1-macOS-arm64.dmg) | Quit Dryless, open the DMG and drag the app into Applications. |
+| Windows 10 or 11, x64 | Portable app [.exe](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.1/Dryless-0.3.1-Windows-x64.exe) | Download and run the app directly. |
 
-[Latest release and notes](https://github.com/yuejianli-z/Dryless/releases/latest) · [0.3.0 checksums (SHA-256)](https://github.com/yuejianli-z/Dryless/releases/download/v0.3.0/SHA256SUMS.txt)
+Windows files are unsigned and may trigger a warning. The Mac app has an ad hoc signature and has not been notarized. Gatekeeper may block it.
 
-**Installation**　Windows may warn about the unsigned files. The Mac app has an ad hoc signature and has not been notarized by Apple. Gatekeeper blocked it in testing.
-
-**Updates**　If you use 0.2.0, upgrade manually once. Then use Settings to check for updates, turn off automatic checks or skip a version. Dryless offers an update only when a new stable release has a matching package for your platform.
-
-**Privacy**　No account is required. Dryless processes camera frames in memory on your device. It never saves or uploads photos, video or facial templates. Your settings and minute-by-minute blink history stay on your computer. Update checks contact GitHub for version information. See [security and privacy](.github/SECURITY.md).
+**Privacy** · No account is required. Dryless processes camera frames in memory on your device and does not save or upload photos or video. Update checks contact GitHub for version information. You can turn them off in Settings or enable offline mode to disable both checks and external links.
 
 ## Get started
 
@@ -53,16 +47,35 @@ over blink reminders. Tracking continues during the prompt.
 | Pause reminders | Both sound and visual reminders pause. Blink tracking continues. |
 | Stop the camera | Dryless releases the camera and ends the session. |
 
-Use the Windows notification area or the macOS menu bar to reopen Dryless,
-control the camera and reminders, or quit. Dryless remembers your camera
-choice the next time you open the app. Both apps support English and
-Simplified Chinese.
+### Startup and privacy
+
+- **Start at login** is off by default. In **Settings**, choose whether to start in
+  the background at login and whether closing the window keeps Dryless running. Reopen
+  it from the Windows notification area or the macOS menu bar.
+- Have the camera start on, start off, or remember your last choice. Choose
+  whether to release it when you lock the screen and resume when you return.
+- Stable builds offer manual and automatic update checks. A prompt appears only when a matching download is available. You decide when to download and install it. Monitoring and local history still work offline.
+- Turn off history to stop saving new records. Keep existing records indefinitely
+  or for 90 or 30 days. Export a CSV before shortening the retention period or
+  clearing history if you need a copy.
+
+### Read the rhythm chart
+
+**Monitor** and **Stats** share one row of bars for the current session.
+Choose 15, 30 or 60 minutes on either page, or let Auto expand the window.
+The date range and grouping of the history chart stay independent.
+
+Each bar represents one completed minute. Its height and coloured tip show
+the blink rate. Rates above 20 blinks/min share the last colour. Select a
+bar to see the time, rate, blink count and tracked seconds.
+
+A hollow circle means less than 30 seconds of usable tracking or no record.
+A **0** means enough tracking time with no blinks recorded. The average
+divides total blinks by tracked time across qualifying minutes.
 
 ### Windows controls
 
-- **Monitor** can show the last 15, 30, or 60 minutes, or choose the window
-  automatically. Each cell represents one minute. Use the left and right
-  arrow keys on the chart to inspect individual minutes.
+- Use the left and right arrow keys to inspect individual minutes.
 - The timer pauses when you close your eyes or tracking briefly drops out.
   A confirmed blink, a longer rest or an extended tracking loss starts a new
   interval. Time spent resting with your eyes closed or out of view is
@@ -102,6 +115,8 @@ They contain no private camera footage.
 
 ### macOS
 
+These three screenshots show macOS 0.3.0. The minute chart and settings layout changed in 0.3.1.
+
 #### Monitor
 
 <img src="docs/images/macos/monitor-en.png" alt="Dryless macOS Monitor" width="100%">
@@ -128,7 +143,7 @@ See the [contribution guide](.github/CONTRIBUTING.md) and [security policy](.git
 
 ## Documentation artwork credit
 
-The README monitor previews use **“Woman looking at the camera”** by
+The monitor previews use **“Woman looking at the camera”** by
 [Marek Pospisil](https://unsplash.com/photos/woman-looking-at-the-camera--wTtFwEfvZo),
 licensed under the [Unsplash License](https://unsplash.com/license). The
 source image and usage boundary are recorded in

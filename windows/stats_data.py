@@ -11,7 +11,7 @@ import math
 import re
 from datetime import date, datetime, time, timedelta, timezone
 
-from live_metrics import MIN_VALID_SECONDS
+from live_metrics import MIN_VALID_SECONDS, normalized_exposure
 
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z", re.ASCII)
@@ -74,6 +74,10 @@ def normalize_history(raw):
                                         or not 0 <= seconds <= 60):
                 skipped += 1
                 continue
+            # An explicit missing count has no observation to recover. Retain
+            # its original duration and the legacy validation rules for gaps.
+            if valid and seconds is not None:
+                seconds = normalized_exposure(seconds)
             missing = seconds is not None and seconds < MIN_VALID_SECONDS
             if not valid and not (missing and value is None):
                 skipped += 1
@@ -144,6 +148,7 @@ def exposure_minutes(record):
     seconds = record.get("valid_seconds")
     if seconds is None:
         return 1
+    seconds = normalized_exposure(seconds)
     return seconds / 60 if MIN_VALID_SECONDS <= seconds <= 60 else 0
 
 

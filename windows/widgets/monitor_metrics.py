@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QWidget, QSizePolicy
 import config
 import theme as T
 from microbreak import PRESENCE_SECONDS
-from widgets.time_bubble_chart import _color
+from widgets.time_bubble_chart import _color, rate_label
 
 
 def _tr(zh, en):
@@ -46,7 +46,7 @@ class MonitorMetrics(QWidget):
         self._display_key = None
         self._elapsed_key = None
         self._fonts = {}
-        self._field_widths = {}
+        self._number_metrics = {}
         self._clock = QTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.setInterval(self._FRAME_MS)
@@ -54,6 +54,7 @@ class MonitorMetrics(QWidget):
         self._anchor = None
         self._last_painted = 0.
         self._display_rate = None
+        self._ring_color = None
         self._next_rate_update = 0.
         self._ring_transition = None
         self._ring_clock = QTimer(self)
@@ -67,7 +68,7 @@ class MonitorMetrics(QWidget):
         self._last_painted = 0.
         self._stop_ring()
         self._next_rate_update = 0.
-        self._display_rate = self.rate
+        self._sync_rate(hidden=True)
         super().hideEvent(event)
 
     def _stop_ring(self):
@@ -91,24 +92,32 @@ class MonitorMetrics(QWidget):
         half = self.width() // 2
         self.update(half, 0, self.width()-half, max(0, self.height()-54))
 
-    def _sync_rate(self):
+    def _sync_rate(self, hidden=False):
         # Keep the actual rolling calculation untouched. Only the visible
         # reading is sampled, and unavailable data clears it immediately.
         raw = self.rate
-        target = round(raw, 1) if raw is not None else None
-        live = (self.state.get('sample_time') is not None and self.isVisible()
+        # Keep a small positive rate distinct from a measured zero.
+        target = raw if raw is None or 0 < raw < .1 else round(raw, 1)
+        live = (not hidden and self.state.get('sample_time') is not None and self.isVisible()
                 and not self.window().isMinimized())
         now = monotonic()
+        if live and raw is not None and now < self._next_rate_update:
+            return
+        # Sample ink and text together. Two rates that display the same
+        # tenth can still map to different colours in the minute strip.
+        color = _color(raw) if raw is not None else None
         if not live or target is None:
             self._stop_ring()
             self._display_rate = target
+            self._ring_color = color
             self._next_rate_update = 0.
             return
-        if now < self._next_rate_update or target == self._display_rate:
+        if target == self._display_rate and color == self._ring_color:
             return
         previous = self._arc_value(now)
         animate = self._display_rate is not None and previous != min(self._RING_SCALE, target)
         self._display_rate = target
+        self._ring_color = color
         self._next_rate_update = now + self._RATE_INTERVAL
         if animate:
             self._ring_transition = now, previous
@@ -172,7 +181,7 @@ class MonitorMetrics(QWidget):
         value = self._display_rate
         # A blink can change the description without changing any painted value.
         description = _tr('最近 60 秒 ', 'Last 60 seconds ') + (
-            f'{value:.1f} /min' if value is not None else _tr('暂无数据', 'No data'))
+            rate_label(value) + ' /min' if value is not None else _tr('暂无数据', 'No data'))
         name = _tr('实时眨眼与微休息', 'Live blinks and microbreak')
         if running:
             total = state.get('total')
@@ -193,10 +202,9 @@ class MonitorMetrics(QWidget):
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
 
-        # Changes below the displayed precision do not require repainting the
-        # frequency ring or the 20-minute track. Retain exact values in state.
+        # Skip updates when neither the digits nor the sampled colour changed.
         key = (
-            ready, running, paused, value,
+            ready, running, paused, value, self._ring_color,
             self.present, state.get('alert_level'), state.get('microbreak_active'),
             self.break_remaining,
             config.NO_BLINK_ALERT_SEC, config.ALERT_INTERVAL_SEC, config.LANGUAGE, T.APPEARANCE,
@@ -253,7 +261,7 @@ class MonitorMetrics(QWidget):
         width, height = self.width(), self.height()
         half = (width-24)/2
         body_height = height-58
-        diameter = min(half-10, body_height-34, 192)
+        diameter = min(half-10, body_height-30, 192)
         center_y = (body_height+22)/2
         heading_y = max(0., center_y - diameter/2 - 31)
         self._main_rect = QRectF(0, 0, width, body_height)
@@ -292,26 +300,44 @@ class MonitorMetrics(QWidget):
         active = self.running and self.ready
         accent = T.ALERT_LEVELS[min(2, level)]['c'] if active and not self.paused and not micro and level >= 0 else T.BRAND
         self._last_painted = seconds if active else 0.
-        numeral = (34 if T.DARK else 32) if diameter >= 135 else 26
+        compact = diameter < 135
+        numeral = 26 if compact else (34 if T.DARK else 32)
         # Both values, units and scales share baselines, even in the narrow mode.
-        value_y = center_y-32
-        unit_y = center_y+10
-        unit_size = 13 if T.DARK and diameter >= 135 else 12
-        def reading(cx, value):
+        value_y = center_y - (29 if compact else 32)
+        unit_y = center_y + (6 if compact else 10)
+        unit_size = 13 if T.DARK and not compact else 12
+        def reading(cx, value, *, rate=False):
             if value is None:
                 text(QRectF(cx-half/2, value_y, half, 42), '—', numeral, T.C_TEXT, 500, center)
                 return
-            # Center the two-integer template once. A new leading digit
-            # grows left, never moving the point or fractional digits.
+            # Anchor the decimal to a two-digit template. Only move the
+            # right edge when a long reading would hit the frame or arc.
             key = (numeral, self.devicePixelRatioF())
-            if key not in self._field_widths:
+            if key not in self._number_metrics:
                 metrics = QFontMetricsF(T.tabular_font(numeral, 500), self)
-                self._field_widths[key] = metrics.horizontalAdvance('00.0')
-            right = cx + self._field_widths[key] / 2
-            left = cx - half/2
-            number = f'{value:04.1f}'
-            text(QRectF(left, value_y, right-left, 42), number, numeral, T.C_TEXT, 500,
-                 Qt.AlignmentFlag.AlignRight)
+                self._number_metrics[key] = metrics, metrics.horizontalAdvance('00.0') / 2
+            metrics, anchor = self._number_metrics[key]
+            number = rate_label(value) if rate else f'{value:.1f}'
+            limit = half / 2 - 3
+            if rate:
+                # At the top of the digits, the available chord is narrower
+                # than the inner diameter. Leave 2 px clear of the 6 px rail.
+                radius = diameter / 2 - 10
+                top = center_y - (value_y + 21) + metrics.capHeight() / 2 + 1
+                limit = math.sqrt(max(1., radius * radius - top * top))
+            advance = metrics.horizontalAdvance(number) if len(number) > 4 else 2 * anchor
+            if advance > 2 * limit:
+                # Keep both baselines and the original precision, even at
+                # minimum height or after many hours without a clock reset.
+                p.save()
+                p.translate(cx, 0)
+                p.scale(2 * limit / advance, 1)
+                text(QRectF(-advance/2, value_y, advance, 42), number, numeral, T.C_TEXT, 500, center)
+                p.restore()
+            else:
+                right = max(anchor, advance - limit)
+                text(QRectF(cx - limit, value_y, limit + right, 42), number, numeral, T.C_TEXT, 500,
+                     Qt.AlignmentFlag.AlignRight)
 
         reading(half / 2, seconds if active else None)
         text(QRectF(0, unit_y, half, 18), _tr('秒', 'seconds'), unit_size, align=center)
@@ -319,7 +345,7 @@ class MonitorMetrics(QWidget):
         track(QRectF(0, bar_y, half, 5), self._progress(seconds), accent)
         last = max(1., config.NO_BLINK_ALERT_SEC+2*config.ALERT_INTERVAL_SEC)
         ticks = [config.NO_BLINK_ALERT_SEC+i*config.ALERT_INTERVAL_SEC for i in range(3)]
-        centers = [min(half-13, max(13, half*v/last)) for v in ticks]
+        centers = [min(half-16, max(16, half*v/last)) for v in ticks]
         cramped = min(b-a for a,b in zip(centers, centers[1:])) < 32
         elapsed = self.state.get('reminder_elapsed', seconds)
         next_tick = next((i for i, v in enumerate(ticks) if elapsed < v), 2) if active else 0
@@ -334,7 +360,7 @@ class MonitorMetrics(QWidget):
             if not cramped or i == next_tick:
                 self._tick_labels.append(value)
                 highlight = T.DARK and active and not self.paused and not micro and i == next_tick
-                text(QRectF(centers[i]-15, bar_y+8, 30, 17), f'{value:g}s',
+                text(QRectF(centers[i]-16, bar_y+8, 32, 17), f'{value:g}s',
                      12 if T.DARK else 11, accent if highlight else T.C_TEXT2,
                      500 if highlight else 400, center)
 
@@ -353,11 +379,19 @@ class MonitorMetrics(QWidget):
         self._ring_rect, self._ring_scale = ring, scale
         pen = QPen(rail, 6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         p.setPen(pen); p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, -270*16)
-        if value is not None and arc > 0:
-            pen.setColor(_color(value, 16)); p.setPen(pen)
-            p.drawArc(ring.adjusted(5, 5, -5, -5), 225*16, round(-270*16*arc/scale))
-        reading(ring.center().x(), value)
+        path = ring.adjusted(5, 5, -5, -5)
+        p.drawArc(path, 225*16, -270*16)
+        if self._ring_color is not None:
+            pen.setColor(self._ring_color)
+            p.setPen(pen)
+            span = round(-270*16*arc/scale)
+            if span:
+                p.drawArc(path, 225*16, span)
+            else:
+                # A measured zero has a round cap at 225°. Missing data has none.
+                offset = path.width() / (2 * math.sqrt(2))
+                p.drawPoint(path.center() + QPointF(-offset, offset))
+        reading(ring.center().x(), value, rate=True)
         text(QRectF(ring.x(), unit_y, diameter, 18), _tr('次/分', 'blinks/min') if value is not None else (_tr('采集中', 'Collecting') if active else _tr('暂无数据', 'No data')), unit_size, align=center)
         text(QRectF(ring.center().x()-31, bar_y+8, 62, 17), f'0 — {scale}+', 12 if T.DARK else 11, T.C_TEXT2, align=center)
 

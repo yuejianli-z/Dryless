@@ -21,7 +21,7 @@ from collections import deque
 from uuid import uuid4
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QFrame, QStackedWidget, QGraphicsDropShadowEffect,
+    QLabel, QFrame, QStackedWidget, QGraphicsDropShadowEffect, QDialog,
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QThread, QEvent, pyqtSignal, QPoint, QRectF, QSize,
@@ -36,13 +36,16 @@ from alert import AlertManager, AUDIO
 from microbreak import MicrobreakController
 from person_presence import PresenceTracker
 from blink_motion import EyeState, MonitorStatus, OpenEyeClock
+from camera_access import FRAME_TIMEOUT
 from live_metrics import ObservedBlinkWindows
 from stats_data import local_bucket_start
 import history_store
+from lifecycle import handle_message
 from i18n import t
 
 import theme as T
 from widgets import Sidebar, TitleBar, AlertStrip
+from widgets.rhythm_panel import RhythmSession
 from widgets.window_frame import apply_window_shape
 from widgets.interaction_policy import install_no_hover_popups
 from screens.monitor import MonitorScreen
@@ -120,6 +123,15 @@ class DetectorWorker(QThread):
         super().__init__(parent)
         self._running = False
         self._stop_requested = threading.Event()
+        # The QThread object and its timer live on the GUI thread. Only run()
+        # touches the native camera, including release after a blocked read.
+        self._read_lock = threading.Lock()
+        self._pending_read = self._silenced_read = None
+        self._read_watchdog = QTimer(self)
+        self._read_watchdog.setInterval(100)
+        self._read_watchdog.timeout.connect(self._check_read)
+        self.started.connect(self._read_watchdog.start)
+        self.finished.connect(self._read_watchdog.stop)
         self._paused = False
         self._sound_enabled = config.SOUND_ENABLED
         self._detector = None
@@ -136,6 +148,7 @@ class DetectorWorker(QThread):
         self._minute_history = deque(maxlen=60)
         self._minute_valid_history = deque(maxlen=60)
         self._session_start = time.time()
+        self._session_monotonic = time.monotonic()
         self._reminder_elapsed = 0.0
         self._last_alert_round_seen = -1
         self._microbreak = MicrobreakController()
@@ -219,7 +232,8 @@ class DetectorWorker(QThread):
         history_store.append_minute_async(
             minute.blinks, minute.index, stamp, minute.valid_seconds,
             on_commit=self.minuteCommitted.emit, on_error=self.historyError.emit,
-            session_id=session_id)
+            session_id=session_id, bucket_monotonic=self._session_monotonic + 60 * minute.index)
+        return stamp
 
     def request_stop(self):
         self._stop_requested.set()
@@ -247,6 +261,46 @@ class DetectorWorker(QThread):
             if not enabled:
                 self._alert.stop()
 
+    def _read_frame(self, cap, deadline, *, opening=False):
+        with self._read_lock:
+            self._pending_read = (deadline, opening)
+        try:
+            if self._stop_requested.is_set() or time.monotonic() >= deadline:
+                return False, None
+            ok, frame = cap.read()
+            # A queued GUI timeout might not have run when a blocked call
+            # finally returns. Never revive that stream with its stale frame.
+            if time.monotonic() >= deadline:
+                return False, None
+            return ok, frame
+        finally:
+            with self._read_lock:
+                self._pending_read = None
+
+    def _check_read(self):
+        # Never time out a slow inference or a deliberate detection stride.
+        # OpenEyeClock and ObservedBlinkWindows discard the gap on return.
+        with self._read_lock:
+            pending = self._pending_read
+            if pending is None or self._stop_requested.is_set():
+                return
+            deadline, opening = pending
+            now = time.monotonic()
+            if now <= deadline - FRAME_TIMEOUT + OpenEyeClock.MAX_SPAN:
+                return
+            if self._silenced_read is not pending:
+                self._silenced_read = pending
+                if self._alert:
+                    self._alert.stop()
+            if now < deadline:
+                return
+            # The driver may still own the native call. Fence off its late
+            # result now, and leave Retry disabled until the worker finishes.
+            self._stop_requested.set()
+        from camera_access import access_denied
+        reason = "camera:no-frame" if opening else "camera:disconnected"
+        self.errorReported.emit("camera:denied" if access_denied() else reason)
+
     def run(self):
         cap = None
         windows = None
@@ -265,7 +319,8 @@ class DetectorWorker(QThread):
                 limit_opencv_threads()
                 def connect():
                     return open_capture(cv2, config.CAMERA_INDEX, config.CAMERA_WIDTH,
-                                        config.CAMERA_HEIGHT, self._stop_requested, interfaces)
+                                        config.CAMERA_HEIGHT, self._stop_requested, interfaces,
+                                        read_frame=self._read_frame)
                 # Probe virtual sources before paying the model startup cost
                 # on machines with no physical capture interface.
                 if interfaces is False:
@@ -300,37 +355,46 @@ class DetectorWorker(QThread):
             self._running = not self._stop_requested.is_set() and not self.isInterruptionRequested()
             self._session_start = time.time()
             started = time.monotonic()
+            self._session_monotonic = started
             windows = ObservedBlinkWindows(started)
             monitor_status = MonitorStatus()
             session_id = uuid4().hex
             policy = CapturePolicy()
             last_ui = last_preview = -math.inf
             last_event = None
-            minute_counts = minute_exposure = ()
+            minute_counts = minute_exposure = minute_times = ()
+            clock_labels = deque(maxlen=60)
+            last_minute_start = None
             frame_count = 0
-            read_failures = 0
+            last_frame_at = started
+            read_deadline = None
 
             while self._running and not self._stop_requested.is_set() and not self.isInterruptionRequested():
                 if first_frame is not None:
                     ok, frame, first_frame = True, first_frame, None
                 else:
+                    # A worker busy processing the previous image was not
+                    # waiting for the camera. Once reads begin, consecutive
+                    # failures (including a final blocked read) share one deadline.
+                    if read_deadline is None:
+                        now = time.monotonic()
+                        since = now if now - last_frame_at > OpenEyeClock.MAX_SPAN else last_frame_at
+                        read_deadline = since + FRAME_TIMEOUT
                     try:
-                        ok, frame = cap.read()
+                        ok, frame = self._read_frame(cap, read_deadline)
                     except (cv2.error, OSError):
                         ok, frame = False, None
+                if self._stop_requested.is_set():
+                    break
                 missing = not ok or frame is None or not frame.size or frame.ndim != 3 or frame.shape[2] != 3
-                if missing:
-                    read_failures += 1
-                    if read_failures >= 90:
-                        self.errorReported.emit("camera:denied" if access_denied() else "camera:disconnected")
-                        break
-                else:
-                    read_failures = 0
+                sample_time = time.monotonic()
+                if not missing:
+                    last_frame_at = sample_time
+                    read_deadline = None
                     frame_count += 1
                     if frame_count == 1:
                         self.captureReady.emit()
 
-                sample_time = time.monotonic()
                 interval = max(1, config.PROCESS_EVERY_N_FRAMES)
                 generation = self._preview_generation
                 visible = self._preview_enabled
@@ -360,10 +424,13 @@ class DetectorWorker(QThread):
                 for minute in live['completed']:
                     self._minute_history.append(float(minute.blinks))
                     self._minute_valid_history.append(minute.valid_seconds)
-                    self._save_minute(session_id, minute)
+                    stamp = self._save_minute(session_id, minute)
+                    clock_labels.append(stamp.strftime("%H:%M"))
+                    last_minute_start = self._session_monotonic + minute.index * 60
                 if live['completed']:
                     minute_counts = tuple(self._minute_history)
                     minute_exposure = tuple(self._minute_valid_history)
+                    minute_times = tuple(clock_labels)
                 if draw:
                     self._publish_frame(frame, generation)
                     last_preview = sample_time
@@ -406,9 +473,16 @@ class DetectorWorker(QThread):
                         "session_sec": int(sample_time - started),
                         "minute_history": minute_counts,
                         "minute_valid_seconds": minute_exposure,
+                        "minute_times": minute_times,
+                        "last_minute_start": last_minute_start,
                     })
                 if missing:
-                    self.msleep(30)
+                    remaining = read_deadline - time.monotonic()
+                    if remaining <= 0:
+                        if not self._stop_requested.is_set():
+                            self.errorReported.emit("camera:denied" if access_denied() else "camera:disconnected")
+                        break
+                    self._stop_requested.wait(min(.03, remaining))
 
         except Exception as error:
             if not self._stop_requested.is_set():
@@ -518,10 +592,18 @@ class DrylessApp(QMainWindow):
             il.addWidget(w, 1)
             return inner
 
-        self.monitor = MonitorScreen()
-        self.stats = StatsScreen()
+        session = RhythmSession(self)
+        self.monitor = MonitorScreen(session=session)
+        self.stats = StatsScreen(session=session)
         self.sidebar.bindStarPrompt(self.stats, self.monitor)
         self.settings = SettingsScreen()
+        self.settings.historyCleared.connect(session.clear)
+        self.settings.historyChanged.connect(self.stats.history_changed)
+        self.settings.historyChanged.connect(self.monitor._render_state)
+        self.settings.cameraPolicySaved.connect(self.monitor.clear_camera_warning)
+        self.settings.maintenanceFailed.connect(self.stats.report_maintenance)
+        self.settings.offlineChanged.connect(self._set_offline)
+        self._set_offline(config.OFFLINE_MODE)
         self.settings.updates.availabilityChanged.connect(self.sidebar._buttons['settings'].setUpdateAvailable)
         self.settings._project_link.clicked.connect(self.sidebar._star_prompt.dismiss)
         self.titlebar.setSoundControl(self.monitor._sound_button)
@@ -562,6 +644,10 @@ class DrylessApp(QMainWindow):
         self._camera_state = "off"
         self._accept_camera = False
         self._tray_resident = False
+        self._session_blocks = set()
+        self._resume_camera = False
+        self._pending_start = start_worker and config.CAMERA_ENABLED_ON_START
+        self._offered_login = False
         self._quit_requested = False
         self._worker_started = False
         self.worker = self._new_worker()
@@ -573,8 +659,56 @@ class DrylessApp(QMainWindow):
         self._set_camera_state("off")
         self.sidebar.setStatus(self.monitor._status_key, self.monitor._status_lbl.text())
         apply_window_shape(self, T.R_WINDOW)
-        if start_worker and config.CAMERA_ENABLED_ON_START:
+        if self._pending_start:
             QTimer.singleShot(300, self._start_worker)
+
+    def _set_offline(self, offline):
+        self.sidebar._project_button.setEnabled(not offline)
+        prompt = self.sidebar._star_prompt
+        if offline:
+            prompt.cancel()
+        prompt.done = offline or prompt.marker.exists()
+
+    def nativeEvent(self, event_type, message):
+        if (sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG"
+                and hasattr(self, "_closing") and not self._closing):
+            handle_message(self, message)
+        # Leave the broadcast to Qt as well. Calling QWidget.nativeEvent
+        # from the Python override can re-enter the native dispatch path.
+        return False, 0
+
+    def session_changed(self, reason, blocked):
+        """Overlap lock, user switch and sleep without losing the original intent."""
+        if self._closing:
+            return
+        if blocked:
+            if reason == "lock" and not config.PAUSE_ON_LOCK:
+                return
+            self._session_blocks.add(reason)
+            self._pending_start = False
+            if self._camera_state in ("running", "starting"):
+                self._resume_camera = config.RESUME_ON_UNLOCK
+                self.setCameraEnabled(False, persist=False)
+        else:
+            self._session_blocks.discard(reason)
+            self._resume_if_ready()
+
+    def _resume_if_ready(self):
+        if (self._closing or self._session_blocks or not self._resume_camera
+                or self._camera_state == "stopping"):
+            return
+        self._resume_camera = False
+        if config.RESUME_ON_UNLOCK and self._camera_state == "off":
+            self.setCameraEnabled(True, persist=False)
+
+    def show_window(self):
+        if not self._closing:
+            if self.isMinimized():
+                self.showNormal()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -659,7 +793,7 @@ class DrylessApp(QMainWindow):
             self.sidebar.retranslate()
             self.sidebar._project_button.setIcon(icon("github", 18))
             self.titlebar._lang_btn.setIcon(icon("globe", 16))
-            for button, kind in zip(self.settings._tabs, ("bell", "camera", "settings")):
+            for button, kind in zip(self.settings._tabs, ("bell", "camera", "settings", "shield")):
                 button.setIcon(icon(kind, 16))
             self.settings._project_link.setIcon(icon("github", 16))
             self.settings._feedback_link.setIcon(icon("feedback", 16))
@@ -686,22 +820,27 @@ class DrylessApp(QMainWindow):
 
     def _start_worker(self):
         # A later startup callback cannot override an explicit stop click.
-        if config.CAMERA_ENABLED_ON_START:
+        if self._pending_start and config.CAMERA_ENABLED_ON_START:
+            self._pending_start = False
             self.setCameraEnabled(True, persist=False)
 
     def toggleCamera(self):
         self.setCameraEnabled(self._camera_state not in ("starting", "running"))
 
     def setCameraEnabled(self, enabled, persist=True):
+        if persist:
+            self._pending_start = self._resume_camera = False
+        if enabled and self._session_blocks:
+            return
         if self._closing or self._camera_state == "stopping":
             return
         if enabled and self._camera_state in ("running", "starting"):
             return
         if enabled and self.worker.isRunning():
             return
-        if persist:
+        if persist and config.REMEMBER_CAMERA:
             config.CAMERA_ENABLED_ON_START = bool(enabled)
-            config.save_config()
+            self.monitor.camera_preference_failed = config.save_config() is False
         if enabled:
             if self._worker_started or self.worker._stop_requested.is_set():
                 previous = self.worker
@@ -744,6 +883,7 @@ class DrylessApp(QMainWindow):
         from widgets.soft_icon import clear_artwork
         clear_artwork()
         self.cameraStateChanged.emit(self._camera_state)
+        self._resume_if_ready()
 
     def requestQuit(self):
         self._quit_requested = True
@@ -759,7 +899,12 @@ class DrylessApp(QMainWindow):
             self.showMaximized()
 
     def closeEvent(self, e):
-        if self._tray_resident and not self._quit_requested:
+        # Modeless choices are direct children of this window. Closing the
+        # window must never leave a floating prompt or imply consent.
+        for dialog in self.findChildren(QDialog, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            if dialog.isVisible():
+                dialog.reject()
+        if self._tray_resident and config.CLOSE_TO_TRAY and not self._quit_requested:
             e.ignore()
             self.hide()
             self.trayHidden.emit()
@@ -779,7 +924,7 @@ class DrylessApp(QMainWindow):
         from widgets.soft_icon import clear_artwork
         clear_artwork()
         super().closeEvent(e)
-        if self._quit_requested:
+        if self._quit_requested or self._tray_resident:
             QApplication.instance().quit()
 
     # ── 拖拽移动（标题栏区域）────────────────────────
@@ -895,6 +1040,11 @@ class DrylessApp(QMainWindow):
         if effective_level != level or s.get("paused") != self._paused:
             s = dict(s, alert_level=effective_level, paused=self._paused)
         self.monitor.update_state(s)
+        if (not self._offered_login and not config.AUTOSTART_ASKED and self._accept_camera
+                and s.get("face") and s.get("measurement_valid") and self.isVisible()
+                and not self.isMinimized() and not QApplication.activeModalWidget()):
+            self._offered_login = True
+            self.settings.maybe_offer_autostart(self)
 
     def _on_alert_error(self, msg: str):
         print(f"[ALERT ERROR] {msg}", file=sys.stderr)

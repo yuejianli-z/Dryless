@@ -1,4 +1,5 @@
 """User-initiated project links shared by the Windows UI."""
+import config
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
 
@@ -7,8 +8,8 @@ ISSUES_URL = PROJECT_URL + "/issues"
 
 
 def open_project():
-    return QDesktopServices.openUrl(QUrl(PROJECT_URL))
+    return not config.OFFLINE_MODE and QDesktopServices.openUrl(QUrl(PROJECT_URL))
 
 
 def open_issues():
-    return QDesktopServices.openUrl(QUrl(ISSUES_URL))
+    return not config.OFFLINE_MODE and QDesktopServices.openUrl(QUrl(ISSUES_URL))

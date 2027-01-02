@@ -1,19 +1,17 @@
 """Home: monitoring, reminder control, and a clearly scoped recent trend."""
 from __future__ import annotations
 
-import math
-from PyQt6.QtCore import Qt, QPointF, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QPainter, QColor, QPen, QKeySequence, QShortcut
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QSize
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton,
-    QStackedWidget, QSizePolicy, QStylePainter, QStyleOptionComboBox, QStyle,
+    QStackedWidget, QSizePolicy,
 )
 import config
 from microbreak import PRESENCE_MINUTES
-from live_metrics import frequency, MIN_VALID_SECONDS
+from widgets.rhythm_panel import RhythmPanel
 import theme as T
-from widgets import CameraView, TrendChart
-from widgets.selection_popup import StyledComboBox
+from widgets import CameraView
 from widgets.status_light import StatusLight, state_color
 from widgets.camera_sim import AspectRatioHost
 from widgets.soft_icon import SoftIcon, icon
@@ -67,29 +65,6 @@ def _button(primary=False):
     return button
 
 
-def _separator():
-    line = QFrame()
-    line.setFixedHeight(1)
-    line.setStyleSheet(f"background:{T.C_BORDER};border:none;")
-    return line
-
-
-class _WindowCombo(StyledComboBox):
-    def paintEvent(self, event):
-        painter = QStylePainter(self)
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
-        painter.setFont(self.font())
-        painter.setPen(QColor(T.C_TEXT))
-        painter.drawText(self.rect().adjusted(24, 0, -24, 0), Qt.AlignmentFlag.AlignCenter, self.currentText())
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(T.C_TEXT2), 1.4))
-        x, y = self.width() - 13, self.height() / 2
-        painter.drawLine(QPointF(x - 4, y - 2), QPointF(x, y + 2))
-        painter.drawLine(QPointF(x, y + 2), QPointF(x + 4, y - 2))
-
-
 class _CameraHero(QWidget):
     """Fit the camera column to the source, with the status beside its real edge."""
     def bind(self, column, heading, tips, ratio):
@@ -131,17 +106,16 @@ class MonitorScreen(QWidget):
     settingsRequested = pyqtSignal()
     statisticsRequested = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, session=None):
         super().__init__(parent)
         self._paused = False
         self._preview_visible = True
         self._sound_enabled = bool(config.SOUND_ENABLED)
         self._camera_state = "off"
+        self.camera_preference_failed = False
         self._last_state = None
         self._side_view = False
         self._center_since = None
-        self._live_samples = []
-        self._history_key = None
         self._error = None
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
@@ -266,49 +240,12 @@ class MonitorScreen(QWidget):
         hero_layout.addWidget(self._state_section, 1)
         root.addWidget(hero, 4)
 
-        recent = QWidget()
-        recent.setObjectName("RecentPanel")
-        recent.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        recent.setStyleSheet(f"QWidget#RecentPanel{{background:{T.C_CARD};border:none;border-radius:{T.R_CARD}px;}}")
-        recent.setFixedHeight(152)
-        recent_layout = QVBoxLayout(recent)
-        recent_layout.setContentsMargins(20, 10, 20, 10)
-        recent_layout.setSpacing(5)
-        trend_heading = QHBoxLayout()
-        trend_heading.setSpacing(8)
-        trend_heading.addWidget(SoftIcon("activity",size=24,glyph_size=15))
-        self._trend_title = _label(T.TYPE_SECTION, T.C_TEXT, True)
-        trend_heading.addWidget(self._trend_title)
-        trend_heading.addSpacing(4)
-        self._frequency_value = _label(17, T.BRAND, weight=600)
-        self._frequency_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self._frequency_unit = _label(T.TYPE_CAPTION, T.C_TEXT2)
-        for label in (self._frequency_value, self._frequency_unit):
-            trend_heading.addWidget(label)
-        trend_heading.addStretch()
-        self._window_combo = _WindowCombo()
-        self._window_combo.setProperty("centerMenuText", True)
-        self._window_combo.setFont(_font(T.TYPE_CONTROL))
-        self._window_combo.setFixedSize(138, 32)
-        self._window_combo.setStyleSheet(
-            f'QComboBox{{background:{T.C_SURFACE};color:{T.C_TEXT2};border:1px solid transparent;border-radius:8px;padding:4px 8px;}}'
-            f'QComboBox:hover{{background:{T.BRAND_SOFT};}}QComboBox:focus{{border-color:{T.CONTROL_FOCUS};}}'
-            'QComboBox::drop-down{border:none;width:23px;}QComboBox::down-arrow{image:none;}'
-            f'QComboBox QAbstractItemView{{background:{T.C_CARD};color:{T.C_TEXT};selection-background-color:{T.BRAND_SOFT};}}')
-        self._window_combo.currentIndexChanged.connect(self._change_window)
-        trend_heading.addWidget(self._window_combo)
         self._stats_button = _button()
-        self._stats_button.setMinimumHeight(30)
         self._stats_button.clicked.connect(self.statisticsRequested.emit)
-        trend_heading.addWidget(self._stats_button)
-        recent_layout.addLayout(trend_heading)
-        self._trend_caption = _label(T.TYPE_CAPTION, T.C_TEXT2)
-        recent_layout.addWidget(self._trend_caption)
-        self.trend = TrendChart()
-        self.trend.setMinimumHeight(72)
-        self.trend.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        recent_layout.addWidget(self.trend, 1)
-        root.addWidget(recent, 2)
+        self.rhythm = RhythmPanel(session=session, trailing=self._stats_button)
+        self.trend = self.rhythm.trend
+        self._frequency_value = self.rhythm.mean
+        root.addWidget(self.rhythm)
 
         self._reserve_language_slots()
         self.retranslate()
@@ -320,10 +257,6 @@ class MonitorScreen(QWidget):
             self._camera_title: 34,
             self._status_lbl: 34,
             self._message_body: 36,
-            self._trend_title: 30,
-            self._frequency_value: 30,
-            self._frequency_unit: 30,
-            self._trend_caption: 20,
             self._preview_hidden_title: 24,
             self._preview_hidden_text: 38,
         }
@@ -341,9 +274,6 @@ class MonitorScreen(QWidget):
 
         reserve(self._page_title, ("监测", "Monitor"), 2)
         reserve(self._camera_title, ("实时画面", "Live camera"), 2)
-        reserve(self._trend_title, ("眨眼节律", "Blink rhythm"), 2)
-        reserve(self._frequency_unit, ("次/分 · 均值", "/min · avg"), 2)
-        reserve(self._frequency_value, ("999.9", "—"), 2)
         reserve(self._preview_button, ("隐藏预览", "显示预览", "Hide", "Show"), 24)
         reserve(self._pause_button, ("恢复提醒", "暂停提醒", "Resume alerts", "Pause alerts"), 24)
         reserve(self._sound_button, ("声音：开", "声音：关", "声音不可用", "Sound: on", "Sound: off", "Sound unavailable"), 24)
@@ -362,10 +292,16 @@ class MonitorScreen(QWidget):
         self._error = None
         self._alert_error = None
         self._alert_counts = [0, 0, 0]
-        self._live_samples = []
-        self._history_key = None
-        self.trend.setData([])
-        self._refresh_trend_caption()
+        self.rhythm.session.reset()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.rhythm.setFixedHeight(max(136, min(162, self.height() - 470)))
+
+    def clear_camera_warning(self):
+        if self.camera_preference_failed:
+            self.camera_preference_failed = False
+            self._render_state()
 
     def setCameraState(self, state):
         self._camera_state = state
@@ -418,11 +354,6 @@ class MonitorScreen(QWidget):
         self.setSoundEnabled(enabled)
         self.soundToggled.emit(self._sound_enabled)
 
-    def _change_window(self):
-        self.trend.setWindow(self._window_combo.currentData())
-        self._refresh_trend_caption()
-        self._render_state()
-
     def setPaused(self, paused):
         self._paused = bool(paused)
         self._refresh_controls()
@@ -461,31 +392,8 @@ class MonitorScreen(QWidget):
             self._paused = bool(state["paused"])
             self._refresh_controls()
         if "minute_history" in state:
-            counts = tuple(state.get("minute_history") or ())
-            exposure = tuple(state.get("minute_valid_seconds") or ())
-            if self._history_key != (counts, exposure):
-                self._history_key = counts, exposure
-                self._live_samples = [
-                    (float(count), float(exposure[i])) if count is not None and i < len(exposure)
-                    and exposure[i] >= MIN_VALID_SECONDS else None
-                    for i, count in enumerate(counts)
-                ]
-                self.trend.setData([frequency(*item) if item is not None else None for item in self._live_samples])
-                self._refresh_trend_caption()
+            self.rhythm.session.update(state)
         self._render_state()
-
-    def _refresh_trend_caption(self):
-        window = self.trend.windowMinutes()
-        available = [item for item in self._live_samples[-window:] if item is not None]
-        duration = sum(item[1] for item in available)
-        rate = sum(item[0] for item in available) * 60 / duration if duration else None
-        self._frequency_value.setText(f'{rate:.1f}' if rate is not None else '—')
-        self._frequency_unit.setVisible(bool(available))
-        self._frequency_value.setVisible(bool(available))
-        self._trend_caption.setText(_tr(
-            f"最近 {window} 分钟 · 每格 1 分钟",
-            f"Last {window} minutes · 1 minute per tile",
-        ))
 
     def _refresh_controls(self):
         self._sync_diagnostics()
@@ -603,8 +511,14 @@ class MonitorScreen(QWidget):
             body = self._error_message(self._error or "camera")
         elif self._camera_state == "off":
             status_key, status = "off", _tr("摄像头已关闭", "Camera is off")
-            body = (_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.")
-                    if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
+            if self.camera_preference_failed:
+                body = _tr("关闭状态未能保存，下次启动可能自动开启摄像头。",
+                           "Could not save this choice. The camera may start next time.")
+            elif not config.SAVE_HISTORY:
+                body = _tr("可开启摄像头实时监测，不保存历史。", "Start live tracking without saving history.")
+            else:
+                body = (_tr("本次已结束。开启摄像头可开始新的记录。", "Session ended. Start the camera for a new session.")
+                        if self._last_state else _tr("开启摄像头后，开始检测与记录。", "Start the camera to begin tracking and recording."))
         elif self._camera_state == "starting" or self._last_state is None:
             status_key, status = "waiting", _tr("正在连接摄像头", "Connecting camera")
             body = _tr("检测就绪后开始记录眨眼。", "Blink recording starts when detection is ready.")
@@ -648,8 +562,14 @@ class MonitorScreen(QWidget):
         else:
             status_key = "detected"
             status = _tr("侧视监测中", "Side-view monitoring") if self._side_view else _tr("监测中", "Monitoring")
-            body = (self._error_message(self._alert_error, audio=True) if self._alert_error else
-                    _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active."))
+            if self._alert_error:
+                body = self._error_message(self._alert_error, audio=True)
+            elif self.camera_preference_failed:
+                body = _tr("摄像头已开启，启动偏好未能保存。", "Camera on. Could not save your startup preference.")
+            elif not config.SAVE_HISTORY:
+                body = _tr("正在实时监测，不保存历史。", "Live tracking. History saving is off.")
+            else:
+                body = _tr("已识别人脸，正在记录眨眼。", "Face detected. Blink recording is active.")
 
         changed = getattr(self, "_status_key", None) != status_key or self._status_lbl.text() != status
         self._status_key = status_key
@@ -677,22 +597,7 @@ class MonitorScreen(QWidget):
         self._preview_hidden_title.setText(_tr("预览已隐藏", "Preview hidden"))
         self._preview_hidden_text.setText(_tr("隐藏画面不会停止检测。", "Hiding the image does not stop detection."))
         self._stats_button.setText(_tr("更多统计", "More statistics"))
-        self._trend_title.setText(_tr("眨眼节律", "Blink rhythm"))
-        self._frequency_unit.setText(_tr("次/分 · 均值", "/min · avg"))
-        self._frequency_value.setAccessibleDescription(_tr("按图中时间窗口加权；单分钟有效识别不足30秒时留空。", "Weighted over the chart window. Minutes with under 30 seconds of valid tracking are left blank."))
-        selected = self._window_combo.currentData()
-        self._window_combo.blockSignals(True)
-        self._window_combo.clear()
-        for text, value in [(_tr("自动窗口", "Auto window"), None), (_tr("15 分钟", "15 minutes"), 15), (_tr("30 分钟", "30 minutes"), 30), (_tr("60 分钟", "60 minutes"), 60)]:
-            self._window_combo.addItem(text, value)
-        self._window_combo.setCurrentIndex(max(0, self._window_combo.findData(selected)))
-        self._window_combo.blockSignals(False)
-        self._window_combo.setAccessibleName(_tr("趋势时间窗口", "Trend time window"))
+        self.rhythm.retranslate()
         self.tips.retranslate()
         self._refresh_controls()
-        self._refresh_trend_caption()
         self._render_state()
-        self.trend.setAccessibleName(_tr("近期完整分钟眨眼趋势", "Recent completed-minute blink trend"))
-        self.trend.setAccessibleDescription(_tr("左右方向键查看各分钟数值。", "Use left and right arrows to inspect minute values."))
-        self.trend._show_value(-1)
-        self.trend.update()

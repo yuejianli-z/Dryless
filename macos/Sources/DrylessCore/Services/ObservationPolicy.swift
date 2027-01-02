@@ -151,7 +151,9 @@ public struct MonitorFilter {
         } else if now - since >= OpenEyeClock.maxGap {
             shown = state
         }
-        let available = shown?.observed == true ? rate : nil
+        // Rest stops the open-eye timer. The rolling rate expires independently
+        // when less than 30 valid seconds remain in the last minute.
+        let available = (shown?.observed == true || shown == .resting) ? rate : nil
         if available == nil || self.rate == nil || now - (lastRateTime ?? 0) >= 0.5 {
             self.rate = available
             lastRateTime = now

@@ -74,7 +74,8 @@ struct SidebarView: View {
                 }
 
                 Button {
-                    if controller.readmeDemo == nil { didShowInvitation = true }
+                    guard !controller.settingsStore.settings.offlineMode, controller.readmeDemo == nil else { return }
+                    didShowInvitation = true
                     showsInvitation = false
                     openURL(repositoryURL)
                 } label: {
@@ -97,6 +98,7 @@ struct SidebarView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .disabled(controller.settingsStore.settings.offlineMode)
                 .accessibilityAddTraits(.isLink)
                 .accessibilityLabel(controller.language == .zh ? "在 GitHub 上为 Dryless 加星" : "Star Dryless on GitHub")
                 .onHover { isStarHovering = $0 }
@@ -127,12 +129,13 @@ struct SidebarView: View {
     }
 
     private var activeReport: UUID? {
-        guard (!didShowInvitation || showsInvitation),
+        guard !controller.settingsStore.settings.offlineMode, (!didShowInvitation || showsInvitation),
               selection.wrappedValue == .stats, let eligibleReport,
               scenePhase == .active, controlState == .key,
               controller.readmeDemo == nil, case .monitoring = controller.primaryState,
               !controller.isPreviewingSound, controller.audioError == nil,
-              controller.historyError == nil, controller.settingsStore.loadError == nil else { return nil }
+              controller.historyError == nil, controller.maintenanceError == nil,
+              controller.settingsStore.loadError == nil else { return nil }
         return eligibleReport
     }
 

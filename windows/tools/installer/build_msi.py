@@ -16,7 +16,8 @@ from msi_database import Database
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from version import VERSION
+from version import VERSION, PREVIEW
+from startup import INSTALLED_LINK
 
 OUTPUT = ROOT / "qa-output" / "installer"
 PORTABLE = ROOT / "dist" / VERSION / "Dryless-portable"
@@ -68,10 +69,14 @@ TABLES = {
     "LaunchCondition": "*Condition:S255 Description:L255",
     "InstallExecuteSequence": "*Action:S72 Condition:s255 Sequence:i",
     "InstallUISequence": "*Action:S72 Condition:s255 Sequence:i",
+    "CustomAction": "*Action:S72 Type:I Source:s72 Target:s255",
     "RemoveFile": "*FileKey:S72 Component_:S72 FileName:l255 DirProperty:S72 InstallMode:I",
     "Icon": "*Name:S72 Data:V",
 }
-# No custom actions, scripts, services, forced process termination or recursive deletes.
+# A type 51 action only sets an internal MSI property. No scripts or executables.
+LOGIN_ACTION = ("SetLoginCleanupFolder", 51, "LoginCleanupFolder", "[StartupFolder]")
+LOGIN_CONDITION = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE'
+LOGIN_FILE = "DL58CA33.lnk|" + INSTALLED_LINK
 PREPARE = [
     ("FindRelatedProducts", 25), ("LaunchConditions", 100),
     ("CostInitialize", 800), ("FileCost", 900), ("CostFinalize", 1000)
@@ -207,6 +212,10 @@ def create_package(path, cab, files):
         add("Feature", "Main", None, NAME, None, 1, 1, None, 0)
         for folder in ("LocalAppDataFolder", "ProgramMenuFolder", "DesktopFolder"):
             add("Directory", folder, "TARGETDIR", ".")
+        if not PREVIEW:
+            add("Directory", "StartupFolder", "TARGETDIR", ".")
+            add("CustomAction", *LOGIN_ACTION)
+            add("InstallExecuteSequence", LOGIN_ACTION[0], LOGIN_CONDITION, 1450)
         add("Directory", "TARGETDIR", None, "SourceDir")
         add("Directory", "Programs", "LocalAppDataFolder", "Programs")
         add("Directory", "AppFolder", "Programs", msi_name(NAME, "D", 0))
@@ -226,6 +235,10 @@ def create_package(path, cab, files):
             add("Registry", key, 1, "Software\\Dryless\\" + NAME + "\\Components",
                 tag, MSI_VERSION, component)
             add("RemoveFile", "Empty" + code, component, None, code, 2)
+        if not PREVIEW:
+            # No startup file is installed. Only clean the opt-in installed
+            # shortcut on uninstall, preserving it during a major upgrade.
+            add("RemoveFile", "LoginShortcut", "CAppFolder", LOGIN_FILE, "LoginCleanupFolder", 2)
         for seq, (token, (rel, _, size)) in enumerate(files.items(), 1):
             add("File", token, "C" + dirs[rel.parent], msi_name(rel.name, "F", seq),
                 size, None, None, 16384, seq)
@@ -250,9 +263,15 @@ def verify(path, work, files, expected):
             (UPGRADE_CODE, MSI_VERSION, "", "", "2", "", "NEWERDRYLESS"),
         }:
             raise RuntimeError("Missing upgrade safeguards")
-        actions = {row[0]: int(row[2]) for row in db.rows("SELECT * FROM `InstallExecuteSequence`")}
-        if actions != dict(PREPARE + EXECUTE):
+        actions = set(db.rows("SELECT * FROM `InstallExecuteSequence`"))
+        allowed = {(name, "", str(seq)) for name, seq in PREPARE + EXECUTE}
+        if not PREVIEW:
+            allowed.add((LOGIN_ACTION[0], LOGIN_CONDITION, "1450"))
+        if actions != allowed:
             raise RuntimeError("Unexpected installation actions")
+        custom = db.rows("SELECT * FROM `CustomAction`")
+        if custom != ([] if PREVIEW else [tuple(map(str, LOGIN_ACTION))]):
+            raise RuntimeError("Unexpected custom action")
         checks = {row[0] for row in db.rows("SELECT * FROM `LaunchCondition`")}
         if checks != {"Installed OR NOT ALLUSERS", "Installed OR NOT NEWERDRYLESS"}:
             raise RuntimeError("Missing install restrictions")
@@ -263,8 +282,16 @@ def verify(path, work, files, expected):
         if (len(shortcuts) != 2 or {row[1] for row in shortcuts} != {"DesktopFolder", "ProgramMenuFolder"}
                 or any(row[4] != "[#" + launcher + "]" or row[2].split("|")[-1] != NAME for row in shortcuts)):
             raise RuntimeError("Missing or invalid launch links")
-        for _, _, filename, _, mode in db.rows("SELECT * FROM `RemoveFile`"):
-            if filename or mode != "2":
+        cleanup = db.rows("SELECT * FROM `RemoveFile`")
+        login = [row for row in cleanup if row[0] == "LoginShortcut"]
+        expected_login = [] if PREVIEW else [("LoginShortcut", "CAppFolder", LOGIN_FILE,
+                                              "LoginCleanupFolder", "2")]
+        if login != expected_login:
+            raise RuntimeError("Invalid login shortcut cleanup")
+        for key, _, filename, directory, mode in cleanup:
+            if key == "LoginShortcut":
+                continue
+            if filename or mode != "2" or directory in ("StartupFolder", "LoginCleanupFolder"):
                 raise RuntimeError("Unsafe cleanup action")
         dirs = {code: (parent, name.split("|")[-1]) for code, parent, name in db.rows("SELECT * FROM `Directory`")}
         if dirs["AppFolder"] != ("Programs", NAME) or dirs["Programs"] != ("LocalAppDataFolder", "Programs"):

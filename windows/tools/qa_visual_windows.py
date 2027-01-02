@@ -81,11 +81,16 @@ def controls(window, section):
     items = {"camera": top._camera_btn, "sound": window.monitor._sound_button,
              "language": top._lang_btn, "project": side._project_button,
              **{"nav-" + key: btn for key, btn in side._buttons.items()}}
-    if section in ("monitor", "lost", "alert", "hidden", "off", "missing", "denied", "no-frame", "disconnected", "open"):
+    on_monitor = section in ("monitor", "lost", "alert", "hidden", "off", "missing",
+                             "denied", "no-frame", "disconnected", "open")
+    if on_monitor or section == "stats":
+        panel = (window.stats if section == "stats" else window.monitor).rhythm
+        items.update(rhythm=panel.trend, window_length=panel.picker,
+                     **{f"window-{minutes or 'auto'}": button for minutes, button in panel.buttons.items()})
+    if on_monitor:
         m = window.monitor
         items.update(preview=m._preview_button, pause=m._pause_button,
-                     camera_frame=m._camera_stack, rhythm=m.trend, metrics=m.metrics,
-                     window_length=m._window_combo, more=m._stats_button)
+                     camera_frame=m._camera_stack, metrics=m.metrics, more=m._stats_button)
     elif section == "stats":
         s = window.stats
         items.update(export=s._export_button, grain=s._grain_combo, chart=s._chart,
@@ -96,6 +101,10 @@ def controls(window, section):
         if section == "settings0":
             items.update(wait=s._wait, interval=s._interval, play=s._preview_button,
                          **{"sound-" + k: v for k, v in s._theme_buttons.items()})
+        elif section == "settings3":
+            p = s.preferences
+            items.update(p.switches, clear=p.clear, **{f"retention-{i}": b for i, b in enumerate(p.days)},
+                         **{f"camera-{i}": b for i, b in enumerate(p.camera)})
         elif section == "settings1":
             for name, group in (("resolution", s._res_buttons), ("lang", s._lang_buttons),
                                 ("appearance", s._appearance_buttons)):
@@ -155,9 +164,9 @@ def run(app, fixture, report):
     def rect(widget):
         return widget.rect().translated(widget.mapTo(w, QPoint(0, 0)))
 
-    def capture(section):
+    def capture(section, suffix=""):
         settle()
-        key = f"{mode}-{lang}-{section}" + ("-1100" if width == 1100 else "")
+        key = f"{mode}-{lang}-{section}{suffix}" + ("-1100" if width == 1100 else "")
         pix = w.grab()
         if not pix.save(str(OUT / f"{key}.png")):
             raise OSError("Cannot write screenshot " + key)
@@ -168,7 +177,7 @@ def run(app, fixture, report):
         report["geometry"][key] = bounds
         missing = [k for k, v in widgets.items() if not v.isVisible() or v.rect().isEmpty()]
         check(key + "/visible", not missing, missing)
-        reference = (mode, width, section)
+        reference = (mode, width, section, suffix)
         if lang == "zh":
             frames[reference] = bounds
         else:
@@ -218,6 +227,8 @@ def run(app, fixture, report):
                 available -= widget.iconSize().width() + 4
             if isinstance(widget, QComboBox):
                 available -= 16  # reserve room for the disclosure arrow
+            if isinstance(widget, QPushButton):
+                label = label.replace("&&", "&")
             needed = widget.fontMetrics().horizontalAdvance(label)
             if needed > available + 1:
                 clipped.append([label, needed, available])
@@ -242,12 +253,72 @@ def run(app, fixture, report):
         settle()
         check(key + "/dismissed", not menu.isVisible() and config.LANGUAGE == lang)
 
+    def session(count):
+        # Keep the same 09:00 origin as the synthetic history, independent
+        # of the local clock. Exercise gaps, true zero and fractional rates.
+        blinks = [12, 18, 16, 20, 19, 14, 18, 17, 22, 18, 16, 0, 20, 0, 15]
+        seconds = [60] * 11 + [0, 60, 60, 60]
+        for i in range(15, count):
+            seconds.append(0 if i in (32, 33, 51) else 49 if i % 5 == 0 else 60)
+            blinks.append(round((13 + 8 * math.sin(i / 3)) * seconds[-1] / 60))
+        return dict(session_sec=count * 60 + 16, total=sum(blinks),
+                    minute_history=blinks, minute_valid_seconds=seconds,
+                    minute_times=[f"09:{i:02}" for i in range(count)])
+
+    def check_rhythm():
+        prefix = f"{mode}-{lang}-{width}-rhythm"
+        monitor, stats = w.monitor.rhythm, w.stats.rhythm
+
+        def expect(step, choice, minutes, latest):
+            for page, panel in (("monitor", monitor), ("stats", stats)):
+                checked = [key for key, button in panel.buttons.items() if button.isChecked()]
+                check(f"{prefix}/{step}/{page}", checked == [choice] and
+                      panel.trend.windowMinutes() == minutes and
+                      latest in panel.trend.accessibleDescription(),
+                      [checked, panel.trend.windowMinutes(), panel.trend.accessibleDescription()])
+
+        # Use both visible pickers as the source of a change, then return to
+        # Auto. Check actual expansion after crossing each duration boundary.
+        w._on_stats(dict(base, **session(60)))
+        monitor.buttons[60].click()
+        capture("monitor", "-60")
+        plotted = monitor.trend.grab().toImage()
+        w._on_nav("stats")
+        settle()
+        expect("from-monitor", 60, 60, "09:59")
+        check(prefix + "/same-60-minute-plot", stats.trend.grab().toImage() == plotted)
+        history = w.stats._chart.grab().toImage()
+        stats.buttons[30].click()
+        capture("stats", "-30")
+        check(prefix + "/independent-bubbles", w.stats._chart.grab().toImage() == history)
+        plotted = stats.trend.grab().toImage()
+        w._on_nav("monitor")
+        settle()
+        expect("from-stats", 30, 30, "09:59")
+        check(prefix + "/same-30-minute-plot", monitor.trend.grab().toImage() == plotted)
+        monitor.buttons[15].click()
+        settle()
+        plotted = monitor.trend.grab().toImage()
+        w._on_nav("stats")
+        settle()
+        expect("manual-15", 15, 15, "09:59")
+        check(prefix + "/same-15-minute-plot", stats.trend.grab().toImage() == plotted)
+        stats.buttons[None].click()
+        w._on_nav("monitor")
+        settle()
+        expect("auto-restored", None, 60, "09:59")
+        for count, minutes in ((15, 15), (16, 30), (30, 30), (31, 60)):
+            w._on_stats(dict(base, **session(count)))
+            app.processEvents()
+            expect(f"auto-{count}", None, minutes, f"09:{count-1:02}")
+        w._on_stats(base)
+        app.processEvents()
+        expect("restored-base", None, 15, "09:14")
+
     base = dict(face=True, eye_open=True, eye_ratio=.93, measurement_valid=True,
                 calibrating=False, no_blink=3.8, rate=17.3, rolling_rate=17.3,
-                rolling_valid_seconds=60, microbreak_presence=676, total=191,
-                alert_level=-1, session_sec=676, sample_hz=29.6,
-                minute_history=[12, 18, 16, 20, 19, 14, 18, 17, 22, 18, 16, 0, 20, 14, 15],
-                minute_valid_seconds=[60] * 11 + [0, 60, 60, 60])
+                rolling_valid_seconds=60, microbreak_presence=676,
+                alert_level=-1, sample_hz=29.6, **session(15))
     config.LANGUAGE = "zh"
     # Initialize to the fixture's ratio so a cold start and a stopped stream
     # use the same format during the language comparison.
@@ -292,15 +363,11 @@ def run(app, fixture, report):
                     if width == 1240:
                         w.titlebar._lang_btn.click()
                         popup("language", w.titlebar._language_menu)
-                        combo = w.monitor._window_combo
-                        index = combo.currentIndex()
-                        combo.showPopup()
-                        popup("window", combo._selection_menu)
-                        check(f"{mode}-{lang}-window/unchanged", index == combo.currentIndex())
+                    check_rhythm()
                     w._on_nav("stats")
                     capture("stats")
                     w._on_nav("settings")
-                    for i in range(3):
+                    for i in (0, 1, 3, 2):
                         w.settings._show_tab(i)
                         capture(f"settings{i}")
                     w.settings._min_closed.setValue(60)

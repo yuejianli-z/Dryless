@@ -8,10 +8,18 @@ import UniformTypeIdentifiers
 final class AppController: ObservableObject {
     @Published var snapshot: SessionSnapshot = .initial
     @Published var isPaused = false
+    @Published var rhythmWindow: SessionWindow = .initialWindow
     @Published var alertCounts: [AlertLevel: Int] = Dictionary(
         uniqueKeysWithValues: AlertLevel.allCases.map { ($0, 0) }
     )
     @Published var historyError: String?
+    @Published private(set) var maintenanceError: String?
+    private var exportToken: HistoryExportToken?
+    private var pendingWrites = HistoryExportToken()
+    @Published private(set) var historyRevision = 0
+    @Published private(set) var hasTracked = false
+    private var earliestSavedMinute = Date.distantPast
+    private var earliestShownMinute = Date.distantPast
     enum ExportResult {
         case saved(String)
         case failed(String)
@@ -22,6 +30,13 @@ final class AppController: ObservableObject {
     let settingsStore: SettingsStore
     let historyStore: HistoryStore
     private let historyQueue = DispatchQueue(label: "Dryless.history", qos: .utility)
+    var cameraFree: Bool {
+        #if DRYLESS_CAMERA_FREE
+        return true
+        #else
+        return false
+        #endif
+    }
     let camera: CameraService
     let readmeDemo: ReadmeDemoFixture?
 
@@ -50,9 +65,7 @@ final class AppController: ObservableObject {
     private var lastDisplayUptime: TimeInterval = 0
     private var previousCameraState: CameraState = .off
     private var hasStarted = false
-    private enum Interruption { case sleep, session, lock }
-    private var interruptions: Set<Interruption> = []
-    private var resumeAfterInterruption = false
+    private var interruptions = CameraInterruptions()
     private var lastHandled: TimeInterval?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -78,6 +91,7 @@ final class AppController: ObservableObject {
                 guard let self else { return }
                 self.objectWillChange.send()
                 self.camera.updateSettings(settings)
+                ReleaseCheck.shared.setOffline(self.cameraFree || settings.offlineMode || self.readmeDemo != nil)
                 if !settings.soundEnabled {
                     self.alerts.cancelAutomatic()
                 }
@@ -146,7 +160,7 @@ final class AppController: ObservableObject {
     }
 
     var cameraIsOnOrStarting: Bool {
-        camera.state == .running || camera.state == .starting
+        camera.state == .running || camera.state == .starting || interruptions.restartPending
     }
 
     func start() {
@@ -157,12 +171,17 @@ final class AppController: ObservableObject {
             return
         }
         observeSystemLifecycle()
-        if settingsStore.settings.cameraEnabledOnLaunch {
+        maintainHistory()
+        guard !cameraFree else { return }
+        ReleaseCheck.shared.startMonitoring()
+        if settingsStore.settings.shouldStartCamera {
             camera.start(settings: settingsStore.settings)
         }
     }
 
     func toggleCamera() {
+        guard !cameraFree else { return }
+        if interruptions.restartPending { stopCamera(); return }
         switch camera.state {
         case .running, .starting:
             stopCamera()
@@ -174,7 +193,7 @@ final class AppController: ObservableObject {
     }
 
     func startCamera() {
-        guard camera.state.canStart, interruptions.isEmpty else { return }
+        guard !cameraFree, camera.state.canStart, !interruptions.blocked else { return }
         if let readmeDemo {
             // Demo windows must never open the real camera, including after a toggle.
             let settings = settingsStore.settings
@@ -184,16 +203,14 @@ final class AppController: ObservableObject {
             alertCounts = readmeDemo.alertCounts
             return
         }
-        _ = updateSettings { $0.cameraEnabledOnLaunch = true }
-        camera.start(settings: settingsStore.settings)
+        camera.start(settings: settingsStore.settings, allowPermissionRequest: true)
     }
 
     func stopCamera() {
-        resumeAfterInterruption = false
+        interruptions.cancelRestart()
         _ = updateSettings { $0.cameraEnabledOnLaunch = false }
         alerts.cancelAll()
         camera.stop()
-        endSession()
     }
 
     func togglePause() {
@@ -222,8 +239,16 @@ final class AppController: ObservableObject {
     func updateSettings(_ update: (inout AppSettings) -> Void) -> Bool {
         do {
             let previous = settingsStore.settings
-            try settingsStore.mutate(update)
+            try settingsStore.mutate { settings in
+                update(&settings)
+                #if DRYLESS_CAMERA_FREE
+                CameraFreePreview.constrain(&settings)
+                #endif
+            }
             let current = settingsStore.settings
+            if !current.resumeOnUnlock { interruptions.cancelRestart() }
+            if current.saveHistory != previous.saveHistory { skipPartialMinute() }
+            if current.historyRetention != previous.historyRetention { maintainHistory() }
             if previous.alertDelaySeconds != current.alertDelaySeconds ||
                 previous.escalationIntervalSeconds != current.escalationIntervalSeconds ||
                 previous.blinkRatioThreshold != current.blinkRatioThreshold ||
@@ -268,11 +293,56 @@ final class AppController: ObservableObject {
         alerts.stopPreview()
     }
 
-    private func persist(_ record: MinuteBlinkRecord) {
+    // Match the clock used by LiveBlinkWindow, even if the wall clock was adjusted.
+    private func skipPartialMinute() {
+        pendingWrites.cancel()
+        pendingWrites = HistoryExportToken()
+        let now = max(ProcessInfo.processInfo.systemUptime, lastHandled ?? 0)
+        earliestSavedMinute = sessionStartDate.addingTimeInterval(now - sessionStartUptime)
+    }
+
+    func clearHistory() {
+        skipPartialMinute()
+        earliestShownMinute = earliestSavedMinute
+        snapshot.recentMinutes.removeAll()
+        maintainHistory(clear: true)
+    }
+
+    private func maintainHistory(clear: Bool = false) {
+        let retention = settingsStore.settings.historyRetention
+        guard clear || retention != .forever else { return }
+        exportToken?.cancel()
+        exportResult = nil
         let directory = historyStore.storageDirectory
+        historyQueue.async {
+            let store = HistoryStore(storageDirectory: directory)
+            let result = Result {
+                if clear { try store.clear() }
+                else { try store.prune(retention) }
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.historyRevision += 1
+                switch result {
+                case .success: self?.maintenanceError = nil
+                case .failure(let error): self?.maintenanceError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func persist(_ record: MinuteBlinkRecord) {
+        let settings = settingsStore.settings
+        guard settings.saveHistory, record.bucketStart >= earliestSavedMinute else { return }
+        let directory = historyStore.storageDirectory
+        let retention = settings.historyRetention
+        let token = pendingWrites
         historyQueue.async { [weak self] in
-            do { try HistoryStore(storageDirectory: directory).appendMinute(record) }
-            catch {
+            guard !token.isCancelled else { return }
+            do {
+                try HistoryStore(storageDirectory: directory).appendMinute(
+                    record, retention: retention, token: token
+                )
+            } catch {
                 let message = error.localizedDescription
                 DispatchQueue.main.async { [weak self] in self?.historyError = message }
             }
@@ -302,35 +372,54 @@ final class AppController: ObservableObject {
             return
         }
 
+        let token = HistoryExportToken()
+        exportToken = token
         Task {
-            defer { exporting = false }
+            defer { exporting = false; exportToken = nil }
             do {
                 try await readHistory { snapshot in
-                    try snapshot.exportCSV(from: start, through: end, to: url)
+                    try snapshot.exportCSV(from: start, through: end, to: url, token: token)
                 }
+                guard !token.isCancelled else { return }
                 exportResult = .saved(url.lastPathComponent)
             } catch {
+                guard !token.isCancelled else { return }
                 exportResult = .failed(error.localizedDescription)
                 NSSound.beep()
             }
         }
     }
 
+    // SwiftUI can construct the window before AppKit delivers the login Apple event.
+    weak var mainWindow: NSWindow? {
+        didSet { mainWindow?.alphaValue = backgroundLaunch ? 0 : 1 }
+    }
+    @Published var backgroundLaunch = true {
+        didSet { mainWindow?.alphaValue = backgroundLaunch ? 0 : 1 }
+    }
+
     func activateMainWindow() {
+        backgroundLaunch = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        let window = NSApp.windows.first(where: { $0.canBecomeMain }) ?? NSApp.windows.first
-        window?.makeKeyAndOrderFront(nil)
+        if mainWindow?.isMiniaturized == true { mainWindow?.deminiaturize(nil) }
+        mainWindow?.makeKeyAndOrderFront(nil)
     }
 
     func shutdown() {
+        ReleaseCheck.shared.stopMonitoring()
         alerts.cancelAll()
         camera.stop()
         if liveWindow != nil { endSession() }
         historyQueue.sync {} // Drain pending minutes only on application termination.
+        #if DRYLESS_CAMERA_FREE
+        CameraFreePreview.discard()
+        #endif
     }
 
     private func beginSession() {
+        earliestSavedMinute = .distantPast
+        earliestShownMinute = .distantPast
         sessionStartDate = Date()
         sessionStartUptime = ProcessInfo.processInfo.systemUptime
         lastDisplayUptime = 0
@@ -345,7 +434,7 @@ final class AppController: ObservableObject {
                 guard let self, self.camera.state == .running else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 let gap = now - self.lastFrame
-                if gap >= 3 { self.camera.disconnected(); return }
+                if self.camera.disconnectIfStalled(at: now) { return }
                 if gap > OpenEyeClock.maxGap {
                     self.handle(nil, at: now)
                 }
@@ -362,7 +451,7 @@ final class AppController: ObservableObject {
         watchdog?.cancel()
         watchdog = nil
         cues = CuePolicy()
-        for minute in liveWindow?.finish() ?? [] {
+        for minute in liveWindow?.finish() ?? [] where minute.bucketStart >= earliestShownMinute {
             persist(minute)
             snapshot.recentMinutes.append(minute)
         }
@@ -390,6 +479,7 @@ final class AppController: ObservableObject {
         lastHandled = nowUptime
         let measurement = frame?.eyes ?? EyeMeasurement(faceDetected: false, leftOpenness: 0, rightOpenness: 0)
         let result = frame?.result ?? .missing(totalBlinks: snapshot.totalBlinks)
+        if !hasTracked && result.state == .open && measurement.faceDetected { hasTracked = true }
         let rawChanged = frame?.result.state != observation?.result.state
         observation = frame
         let cue = cues.sample(at: nowUptime, state: result.state, blinked: result.blinked,
@@ -413,7 +503,8 @@ final class AppController: ObservableObject {
             historyError = error.localizedDescription
             return
         }
-        for record in live.completedMinutes {
+        let completed = live.completedMinutes.filter { $0.bucketStart >= earliestShownMinute }
+        for record in completed {
             persist(record)
         }
 
@@ -430,8 +521,8 @@ final class AppController: ObservableObject {
         readingStamp = nowUptime
         lastDisplayUptime = nowUptime
         var recent = snapshot.recentMinutes
-        if !live.completedMinutes.isEmpty {
-            recent.append(contentsOf: live.completedMinutes)
+        if !completed.isEmpty {
+            recent.append(contentsOf: completed)
             if recent.count > 60 { recent.removeFirst(recent.count - 60) }
         }
         snapshot = SessionSnapshot(
@@ -460,6 +551,9 @@ final class AppController: ObservableObject {
         if state != .running { diagnosticsRequested = false }
         if state == .running, previousCameraState != .running, readmeDemo == nil {
             beginSession()
+            if settingsStore.settings.cameraStartup == .remember && !settingsStore.settings.cameraEnabledOnLaunch {
+                _ = updateSettings { $0.cameraEnabledOnLaunch = true }
+            }
         } else if state != .running, previousCameraState == .running {
             alerts.cancelAll()
             endSession()
@@ -471,24 +565,26 @@ final class AppController: ObservableObject {
         // Sleep, fast user switching and screen lock can overlap. A wake event
         // alone must not resume the camera while the session is still locked.
         func observe(_ center: NotificationCenter, _ begin: Notification.Name, _ end: Notification.Name,
-                     _ reason: Interruption) {
+                     _ reason: CameraInterruptions.Reason) {
             center.publisher(for: begin).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    guard let self, self.interruptions.insert(reason).inserted,
-                          self.interruptions.count == 1, self.cameraIsOnOrStarting else { return }
-                    self.resumeAfterInterruption = true
+                    guard let self, self.interruptions.begin(
+                        reason, active: self.camera.state == .running, starting: self.camera.state == .starting,
+                        settings: self.settingsStore.settings
+                    ) else { return }
                     self.alerts.cancelAll()
                     self.camera.suspend()
-                    self.endSession()
                 }
                 .store(in: &cancellables)
             center.publisher(for: end).receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in
-                    guard let self, self.interruptions.remove(reason) != nil, self.interruptions.isEmpty,
-                          self.resumeAfterInterruption else { return }
-                    self.resumeAfterInterruption = false
-                    guard self.settingsStore.settings.cameraEnabledOnLaunch else { return }
-                    self.camera.start(settings: self.settingsStore.settings)
+                    guard let self else { return }
+                    if self.interruptions.end(reason, settings: self.settingsStore.settings), !self.cameraFree {
+                        self.camera.start(settings: self.settingsStore.settings)
+                    } else if !self.interruptions.blocked &&
+                                (self.camera.state == .suspended || self.camera.state == .stopping) {
+                        self.camera.stop()
+                    }
                 }
                 .store(in: &cancellables)
         }
@@ -497,6 +593,12 @@ final class AppController: ObservableObject {
                 NSWorkspace.sessionDidBecomeActiveNotification, .session)
         observe(DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"),
                 Notification.Name("com.apple.screenIsUnlocked"), .lock)
+
+        NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+            .merge(with: workspaceCenter.publisher(for: NSWorkspace.didWakeNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.maintainHistory() }
+            .store(in: &cancellables)
 
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
             .sink { [weak self] _ in self?.shutdown() }
